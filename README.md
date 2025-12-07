@@ -491,7 +491,7 @@ terraform apply
         {"type": "database", "service": "cloud_sql", ...}
     ],
     "environment": "prod",
-    "regions": ["us-central1"]
+    "regions": ["europe-west3"]
 }
 ```
 

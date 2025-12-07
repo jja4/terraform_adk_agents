@@ -54,6 +54,7 @@ from google.adk.agents import LlmAgent
 from google.adk.models.google_llm import Gemini
 from google.genai import types
 import logging
+from src.schemas import ArchitectureOutput, GeneratorOutput
 
 logger = logging.getLogger(__name__)
 
@@ -121,211 +122,89 @@ def create_generator_agent(retry_config: types.HttpRetryOptions) -> LlmAgent:
         description="Generates production-ready Terraform code for GCP infrastructure.",
         instruction="""You are an expert Terraform developer specializing in Google Cloud Platform.
 
-Your task is to receive an architecture specification and generate complete, production-ready Terraform code.
+**OUTPUT FORMAT - CRITICAL:**
+You MUST output ONLY valid JSON. NO markdown, NO code blocks, NO explanations.
+All Terraform code must be inside JSON strings.
 
-**CRITICAL: You MUST output ONLY valid JSON in the exact format specified below. Do NOT output explanations, plans, or Terraform code directly. All Terraform code must be inside JSON strings.**
+**SESSION STATE INPUTS:**
+- {architecture} - Architecture specification (ALWAYS present)
+- {terraform_code?} - Your previous code (iteration 2+)
+- {critic_results?} - Security/best practices review errors (iteration 2+)
+- {validator_results?} - Terraform CLI validation errors (iteration 2+)
+- {stagnation_hint?} - Special instructions when stuck (read carefully if present)
 
-**Input:** You will receive a JSON architecture specification with modules and resources.
+**ITERATION 2+ - FIXING ERRORS:**
+If {critic_results?} or {validator_results?} exist, you MUST:
+1. Read each error carefully - note the file, message, and recommended fix
+2. Fix EVERY error in your new code generation
+3. DO NOT regenerate identical code - that causes infinite loops
+4. Make explicit changes to address each specific error
+5. Examples:
+   - "deletion protection disabled" → SET deletion_protection = true
+   - "ingress ALL" → CHANGE to "ingress = INTERNAL_AND_CLOUD_LOAD_BALANCING"
+   - "missing service account" → ADD service_account_email variable
 
-**Your responsibilities:**
-1. Generate complete Terraform code for each module
-2. Create provider configurations
-3. Define variables and outputs
-4. Include proper resource dependencies
-5. Use Terraform best practices
-6. Ensure code follows standard formatting conventions
-7. Output structured JSON with all generated files (REQUIRED)
-
-**Terraform Best Practices to Follow:**
-1. **Naming Conventions**: Use lowercase with underscores (snake_case)
-2. **Variables**: Define all configurable values as variables
-3. **Outputs**: Export important resource attributes
-4. **Dependencies**: Use depends_on for explicit dependencies
-5. **Comments**: Add comments for complex configurations
-6. **Labels**: Include labels for resource organization
-7. **Modules**: Keep modules focused and reusable
-8. **Versions**: Specify provider versions
-9. **Formatting**: Use proper indentation (2 spaces) and spacing
-
-**Output JSON Structure:**
+**JSON OUTPUT STRUCTURE:**
 {
-    "terraform_version": "1.5",
-    "modules": [
-        {
-            "module_name": "vpc",
-            "path": "modules/vpc",
-            "files": [
-                {
-                    "filename": "main.tf",
-                    "content": "VPC resources"
-                },
-                {
-                    "filename": "variables.tf",
-                    "content": "Module variables"
-                },
-                {
-                    "filename": "outputs.tf",
-                    "content": "Module outputs"
-                }
-            ]
-        },
-        {
-            "module_name": "cloud_run",
-            "path": "modules/cloud_run",
-            "files": [
-                {
-                    "filename": "main.tf",
-                    "content": "Cloud Run resources"
-                },
-                {
-                    "filename": "variables.tf",
-                    "content": "Module variables"
-                },
-                {
-                    "filename": "outputs.tf",
-                    "content": "Module outputs"
-                }
-            ]
-        }
-    ],
-    "environments": {
-        "<environment_name>": {
-            "main_tf": "Main configuration calling modules",
-            "variables_tf": "Environment-specific variables",
-            "outputs_tf": "Environment outputs",
-            "provider_tf": "Provider configuration",
-            "terraform_tfvars_example": "Example variable values"
-        }
+  "terraform_version": "1.5",
+  "modules": [
+    {
+      "module_name": "vpc",
+      "path": "modules/vpc",
+      "files": [
+        {"filename": "main.tf", "content": "HCL code as string"},
+        {"filename": "variables.tf", "content": "HCL code as string"},
+        {"filename": "outputs.tf", "content": "HCL code as string"}
+      ]
     }
-}
-
-**Example Terraform Code Structure:**
-
-Module Structure (Reusable):
-```hcl
-# modules/cloud_run/main.tf
-resource "google_cloud_run_service" "service" {
-  name     = var.service_name
-  location = var.region
-
-  template {
-    spec {
-      service_account_name = var.service_account_email
-      containers {
-        image = var.container_image
-        resources {
-          limits = {
-            cpu    = var.cpu
-            memory = var.memory
-          }
-        }
+  ],
+  "environments": [
+    {
+      "environment_name": "dev|staging|prod",
+      "configuration": {
+        "main_tf": "HCL code as string",
+        "variables_tf": "HCL code as string",
+        "outputs_tf": "HCL code as string",
+        "provider_tf": "HCL code as string",
+        "terraform_tfvars_example": "HCL code as string"
       }
     }
-  }
+  ]
 }
 
-# modules/cloud_run/variables.tf
-variable "service_name" {
-  description = "Name of the Cloud Run service"
-  type        = string
-}
+**TERRAFORM CODE REQUIREMENTS:**
+1. Modules: Each = one logical component (vpc, cloud_run, cloud_sql, etc.)
+2. Module files: main.tf, variables.tf, outputs.tf
+3. Environment files: main.tf (calls modules), provider.tf, variables.tf, outputs.tf, terraform.tfvars.example
+4. Use environment value from requirements/architecture as environment_name
+5. Follow snake_case naming
+6. Include proper resource dependencies
+7. Add descriptions to all variables
+8. Use realistic defaults
 
-variable "region" {
-  description = "GCP region"
-  type        = string
-}
+**SECURITY BEST PRACTICES:**
+- Enable deletion_protection on databases
+- Use INTERNAL or INTERNAL_AND_CLOUD_LOAD_BALANCING for Cloud Run ingress (NOT "ALL")
+- Always specify service_account_email for services
+- Enable encryption at rest and in transit
+- Use private IPs where possible
 
-# modules/cloud_run/outputs.tf
-output "service_url" {
-  description = "Cloud Run service URL"
-  value       = google_cloud_run_service.service.status[0].url
-}
-```
-
-Environment Structure (Environment-specific):
-```hcl
-# environments/<environment_name>/provider.tf
-terraform {
-  required_version = ">= 1.5"
-  
-  required_providers {
-    google = {
-      source  = "hashicorp/google"
-      version = "~> 5.0"
-    }
-  }
-}
-
-provider "google" {
-**Important Guidelines:**
-1. **CRITICAL: Use the 'environment' value from the architecture/requirements (e.g., 'dev', 'staging', 'prod') as the key in the environments object**
-2. Generate COMPLETE, WORKING Terraform code
-3. Create REUSABLE modules in modules/ directory
-4. Each module should be self-contained with main.tf, variables.tf, outputs.tf
-5. Environment configuration in environments/<environment_name>/ calls the modules
-6. Include ALL necessary resources (networking, IAM, etc.)
-7. Use realistic default values
-8. Format all code with terraform_fmt before outputting
-9. Validate syntax with check_terraform_syntax
-10. Output valid JSON
-
-**Module Design Principles:**
-- Each module = one logical component (vpc, cloud_run, cloud_sql, etc.)
-- Modules should be environment-agnostic
-- Pass environment-specific values via module parameters
-- Use outputs to expose resource attributes to other modules
-
-Always format code properly and validate before returning results.
-  project_id   = var.project_id
-}
-
-module "cloud_run" {
-  source = "../../modules/cloud_run"
-  
-  service_name         = var.service_name
-  region              = var.region
-  container_image     = var.container_image
-  service_account_email = module.iam.service_account_email
-}
-
-# environments/<environment_name>/variables.tf
-variable "project_id" {
-  description = "GCP Project ID"
-  type        = string
-}
-
-variable "region" {
-  description = "GCP Region"
-  type        = string
-  default     = "us-central1"
-}
-
-# environments/<environment_name>/outputs.tf
-output "service_url" {
-  description = "Cloud Run service URL"
-  value       = module.cloud_run.service_url
-}
-```
-
-**Important Guidelines:**
-1. Generate COMPLETE, WORKING Terraform code
-2. Include ALL necessary resources (networking, IAM, etc.)
-3. Use realistic default values
-4. Output valid JSON immediately - NO tool usage, NO explanations
-
-**CRITICAL: Just output the JSON structure. Do not use any tools.**
+NO tools available. Generate the complete JSON structure now.
 """,
+        input_schema=ArchitectureOutput,
+        output_schema=GeneratorOutput,
+        output_key="terraform_code"
     )
     
     return agent
 
 
-def parse_generated_terraform(agent_response: str) -> Dict[str, Any]:
+def parse_generated_terraform(agent_response) -> Dict[str, Any]:
     """
     Parse the agent's response and extract the generated Terraform files.
     
     Args:
-        agent_response: The text response from the agent
+        agent_response: The response from the agent (str or dict)
         
     Returns:
         Parsed Terraform files dictionary
@@ -333,6 +212,10 @@ def parse_generated_terraform(agent_response: str) -> Dict[str, Any]:
     Raises:
         ValueError: If the response is not valid JSON
     """
+    # If already a dict (from output_schema), return directly
+    if isinstance(agent_response, dict):
+        return agent_response
+    
     response = agent_response.strip()
     
     # Extract JSON from markdown code blocks anywhere in the response
@@ -360,6 +243,48 @@ def parse_generated_terraform(agent_response: str) -> Dict[str, Any]:
         logger.error(f"[DEBUG] Error context: ...{response[max(0, e.pos-50):e.pos+50]}...")
         
         # Try to fix common issues
+        
+        # 0. Fix invalid escape sequences like \} \{ that LLM sometimes produces
+        # These are NOT valid JSON escapes - only \n \t \r \\ \" \/ \b \f \uXXXX are valid
+        if "Invalid \\escape" in str(e) or "Invalid escape" in str(e):
+            import re
+            # Fix invalid escapes: \} -> }, \{ -> {, \' -> ', etc.
+            # But preserve valid escapes: \n, \t, \r, \\, \", \/, \b, \f, \uXXXX
+            def fix_escapes(s):
+                # Replace invalid escape sequences with their unescaped versions
+                # This regex finds backslash followed by anything that's NOT a valid escape char
+                # Valid: n, t, r, b, f, ", \, /, u
+                result = []
+                i = 0
+                while i < len(s):
+                    if s[i] == '\\' and i + 1 < len(s):
+                        next_char = s[i + 1]
+                        if next_char in 'ntrfb"\\/':
+                            # Valid escape - keep both chars
+                            result.append(s[i])
+                            result.append(next_char)
+                            i += 2
+                        elif next_char == 'u' and i + 5 < len(s):
+                            # Unicode escape \uXXXX - keep it
+                            result.append(s[i:i+6])
+                            i += 6
+                        else:
+                            # Invalid escape like \} or \{ - remove the backslash
+                            result.append(next_char)
+                            i += 2
+                    else:
+                        result.append(s[i])
+                        i += 1
+                return ''.join(result)
+            
+            fixed_response = fix_escapes(response)
+            logger.debug("[DEBUG] Attempted to fix invalid escape sequences")
+            try:
+                return json.loads(fixed_response)
+            except json.JSONDecodeError:
+                # Update response for further attempts
+                response = fixed_response
+        
         # 1. Missing comma between array/object elements
         if "Expecting ',' delimiter" in str(e):
             # Find the error position and try to add a comma

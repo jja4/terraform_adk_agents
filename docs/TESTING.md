@@ -140,8 +140,8 @@ run "validate_cloud_run" {
   command = plan
   
   assert {
-    condition     = google_cloud_run_v2_service.app.location == "us-central1"
-    error_message = "Cloud Run must be in us-central1"
+    condition     = google_cloud_run_v2_service.app.location == "europe-west3"
+    error_message = "Cloud Run must be in europe-west3"
   }
 }
 

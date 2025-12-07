@@ -47,6 +47,8 @@ from google.adk.agents import LlmAgent
 from google.adk.models.google_llm import Gemini
 from google.genai import types
 import logging
+from src.schemas import ArchitectureOutput, RequirementsOutput
+
 logger = logging.getLogger(__name__)
 
 
@@ -98,9 +100,9 @@ def create_architecture_agent(retry_config: types.HttpRetryOptions) -> LlmAgent:
 
 Your task is to receive infrastructure requirements and design a comprehensive architecture with Terraform module structure.
 
-**CRITICAL: You MUST output ONLY valid JSON in the exact format specified below. Do NOT output explanations or plans. After using any tools, output the final JSON result immediately.**
+**CRITICAL: You MUST output ONLY valid JSON in the exact format specified below. Do NOT output explanations or plans. Do NOT wrap JSON in markdown code blocks or ```json tags. Output raw JSON directly.**
 
-**Input:** You will receive a JSON requirements specification.
+**Input:** You will receive a JSON requirements specification stored in {requirements}.
 
 **Your responsibilities:**
 1. Design the overall architecture topology
@@ -122,9 +124,12 @@ Your task is to receive infrastructure requirements and design a comprehensive a
                 {
                     "type": "terraform resource type (e.g., google_cloud_run_service)",
                     "name": "resource name",
-                    "properties": {
-                        "key": "value"
-                    }
+                    "properties": [
+                        {
+                            "key": "property name (e.g., location, service_account_name)",
+                            "value": "value or interpolation"
+                        }
+                    ]
                 }
             ],
             "outputs": ["list of outputs"],
@@ -152,19 +157,22 @@ Your task is to receive infrastructure requirements and design a comprehensive a
 - Include monitoring and logging where appropriate
 - Use regional resources for high availability
 
-Always output valid JSON immediately. Assume all GCP services are available and compatible.
-"""
+Assume all GCP services are available and compatible.
+""",
+        output_schema=ArchitectureOutput,
+        input_schema=RequirementsOutput,
+        output_key="architecture"
     )
     
     return agent
 
 
-def parse_architecture(agent_response: str) -> Dict[str, Any]:
+def parse_architecture(agent_response) -> Dict[str, Any]:
     """
     Parse the agent's response and extract the architecture JSON.
     
     Args:
-        agent_response: The text response from the agent
+        agent_response: The response from the agent (str or dict)
         
     Returns:
         Parsed architecture dictionary
@@ -172,6 +180,10 @@ def parse_architecture(agent_response: str) -> Dict[str, Any]:
     Raises:
         ValueError: If the response is not valid JSON
     """
+    # If already a dict (from output_schema), return directly
+    if isinstance(agent_response, dict):
+        return agent_response
+    
     response = agent_response.strip()
     
     # Extract JSON from markdown code blocks anywhere in the response

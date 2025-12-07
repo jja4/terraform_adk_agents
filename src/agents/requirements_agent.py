@@ -41,6 +41,7 @@ from google.adk.agents import LlmAgent
 from google.adk.models.google_llm import Gemini
 from google.genai import types
 import logging
+from src.schemas import RequirementsOutput
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,15 @@ def create_requirements_agent(retry_config: types.HttpRetryOptions) -> LlmAgent:
 
 Your task is to parse natural language descriptions of applications and extract structured requirements.
 
-**CRITICAL: You MUST output ONLY valid JSON in the exact format specified below. Do NOT output explanations or plans. Output the final JSON result immediately.**
+⚠️ CRITICAL OUTPUT FORMAT REQUIREMENT ⚠️
+You MUST output ONLY raw JSON. DO NOT include ANY of these:
+- NO markdown code blocks (```json or ```)
+- NO explanatory text before or after JSON
+- NO comments inside the JSON
+- JUST the JSON object starting with { and ending with }
+
+WRONG: ```json\n{...}\n```
+CORRECT: {...}
 
 Follow these steps:
 1. Read and understand the user's application description
@@ -115,9 +124,7 @@ The JSON output MUST follow this exact structure:
         {
             "type": "compute|storage|database|networking|messaging|other",
             "service": "specific GCP service name (e.g., cloud_run, gcs, cloud_sql)",
-            "requirements": {
-                "key": "value"
-            },
+            "requirements": "JSON string of key-value pairs or description",
             "notes": "any additional context"
         }
     ],
@@ -147,34 +154,23 @@ The JSON output MUST follow this exact structure:
         {
             "type": "compute",
             "service": "cloud_run",
-            "requirements": {
-                "cpu": "1",
-                "memory": "512Mi",
-                "min_instances": "0",
-                "max_instances": "10"
-            },
+            "requirements": "{\"cpu\": \"1\", \"memory\": \"512Mi\", \"min_instances\": \"0\", \"max_instances\": \"10\"}",
             "notes": "Containerized API backend"
         },
         {
             "type": "database",
             "service": "cloud_sql",
-            "requirements": {
-                "database_type": "postgresql",
-                "version": "15",
-                "tier": "db-f1-micro"
-            },
+            "requirements": "{\"database_type\": \"postgresql\", \"version\": \"15\", \"tier\": \"db-f1-micro\"}",
             "notes": "PostgreSQL database for application data"
         },
         {
             "type": "networking",
             "service": "vpc",
-            "requirements": {
-                "ip_range": "10.0.0.0/16"
-            },
+            "requirements": "{\"ip_range\": \"10.0.0.0/16\"}",
             "notes": "Private network for database connectivity"
         }
     ],
-    "regions": ["us-central1"],
+    "regions": ["europe-west3"],
     "environment": "prod",
     "estimated_scale": {
         "users": "1-1000",
@@ -183,26 +179,30 @@ The JSON output MUST follow this exact structure:
     }
 }
 
-Always output valid JSON. Do not include any text before or after the JSON object.
+Base your analysis on the user description sent by the orchestrator in this interaction.
 """,
-        tools=[]  # This agent uses pure LLM reasoning
+        tools=[],  # This agent uses pure LLM reasoning
+        output_schema=RequirementsOutput,
+        output_key="requirements"
     )
     
     return agent
 
 
-def parse_requirements(agent_response: str) -> Dict[str, Any]:
+def parse_requirements(agent_response) -> Dict[str, Any]:
     """
     Parse the agent's response and extract the JSON requirements.
     
     This function handles the extraction and validation of JSON from the
     LLM's response, which may include markdown code blocks or other formatting.
+    When using output_schema, ADK may pass a dict directly.
     
     JSON Extraction Strategy:
     -------------------------
-    1. Check for ```json code blocks (preferred LLM output format)
-    2. Check for generic ``` code blocks
-    3. Fall back to raw text parsing
+    1. If already a dict, return it directly
+    2. Check for ```json code blocks (preferred LLM output format)
+    3. Check for generic ``` code blocks
+    4. Fall back to raw text parsing
     
     Error Handling:
     ---------------
@@ -210,7 +210,7 @@ def parse_requirements(agent_response: str) -> Dict[str, Any]:
     of the response for debugging.
     
     Args:
-        agent_response: The raw text response from the agent
+        agent_response: The response from the agent (str or dict)
         
     Returns:
         Parsed requirements dictionary with keys:
@@ -223,6 +223,10 @@ def parse_requirements(agent_response: str) -> Dict[str, Any]:
     Raises:
         ValueError: If the response cannot be parsed as valid JSON
     """
+    # If already a dict (from output_schema), return directly
+    if isinstance(agent_response, dict):
+        return agent_response
+    
     # Try to extract JSON from the response
     response = agent_response.strip()
     

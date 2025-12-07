@@ -8,8 +8,8 @@ language input to generated Terraform code.
 
 Features Demonstrated:
 ----------------------
-1. Multi-agent orchestration with 5 specialized agents
-2. Validation loop with iterative improvement
+1. Multi-agent orchestration with 6 specialized agents
+2. Two-stage validation: Critic (LLM) then Validator (CLI tools)
 3. Session-based memory for learning from mistakes
 4. Comprehensive logging and observability
 5. Modular Terraform output structure
@@ -36,6 +36,7 @@ Requirements:
 -------------
 - GOOGLE_API_KEY environment variable set
 - Python 3.10+
+- Terraform CLI installed (for Validator Agent tools)
 - Dependencies installed via `uv sync`
 """
 
@@ -78,7 +79,7 @@ Create a simple web application with:
 - Cloud Run service for a containerized API
 - Cloud SQL PostgreSQL database
 - Cloud Storage for static assets
-Deploy in us-central1 region.
+Deploy in europe-west3 region.
 """
     },
     "2": {
@@ -133,15 +134,17 @@ def print_banner():
     logger.info("\nThis demo showcases a sophisticated multi-agent system that generates")
     logger.info("production-ready Terraform code for Google Cloud Platform infrastructure")
     logger.info("from natural language descriptions.")
-    logger.info("\n🤖 Agent Architecture:")
+    logger.info("\n🤖 Agent Architecture (6 Agents):")
     logger.info("  1. Requirements Extraction Agent - Parses user requirements")
     logger.info("  2. Architecture Design Agent - Designs GCP infrastructure")
     logger.info("  3. Terraform Generator Agent - Generates Terraform code")
-    logger.info("  4. Validator/Critic Agent - Validates and provides feedback")
-    logger.info("  5. Documentation Agent - Creates comprehensive documentation")
+    logger.info("  4. Critic Agent (LLM) - Reviews for security & best practices")
+    logger.info("  5. Validator Agent (CLI) - Runs terraform fmt/validate")
+    logger.info("  6. Documentation Agent - Creates comprehensive documentation")
     logger.info("\n🧠 Features:")
-    logger.info("  • Session-based memory - Generator & Validator share conversation history")
-    logger.info("  • Agents learn from previous validation attempts")
+    logger.info("  • Session-based memory - Generator, Critic & Validator share history")
+    logger.info("  • Two-stage validation: LLM review, then CLI validation")
+    logger.info("  • Custom ADK tools for real Terraform CLI integration")
     logger.info("  • Up to 20 validation/regeneration cycles")
     logger.info("  • Pydantic-based type-safe agent communication")
     logger.info("-" * 80 + "\n")
@@ -248,7 +251,8 @@ async def run_demo():
         # Requirements summary
         req = results['requirements']
         logger.info(f"\n✅ Requirements:")
-        logger.info(f"   Application: {req.get('application_name', 'N/A')}")
+        project_name = req.get('project_name') or req.get('application_name', 'N/A')
+        logger.info(f"   Application: {project_name}")
         logger.info(f"   Components: {len(req.get('components', []))}")
         logger.info(f"   Environment: {req.get('environment', 'N/A')}")
         
@@ -263,12 +267,14 @@ async def run_demo():
         logger.info(f"\n✅ Terraform Code:")
         # Count modules and environment files
         module_count = len(tf.get('modules', []))
-        env_count = len(tf.get('environments', {}))
+        environments = tf.get('environments', [])
+        env_count = len(environments)
         # Count total .tf files
         total_files = 0
         for module in tf.get('modules', []):
             total_files += len(module.get('files', []))
-        for env_config in tf.get('environments', {}).values():
+        for env_bundle in environments:
+            env_config = env_bundle.get('configuration', {})
             # Count each environment config file (main, variables, outputs, provider)
             total_files += sum(1 for key in ['main_tf', 'variables_tf', 'outputs_tf', 'provider_tf', 'terraform_tfvars_example'] if key in env_config)
         logger.info(f"   Modules: {module_count}")
@@ -277,17 +283,27 @@ async def run_demo():
         
         # Validation summary
         val = results['validation_results']
-        logger.info(f"\n✅ Validation:")
-        logger.info(f"   Status: {val.validation_status}")
-        logger.error(f"   Errors: {val.error_count}")
-        if val.error_count > 0:
+        actual_errors = 0  # Initialize before conditional use
+        if val:
+            # Count only actual errors (severity=error), not warnings
+            actual_errors = sum(1 for err in val.errors if err.severity == 'error')
+            logger.info(f"\n✅ Validation:")
+            logger.info(f"   Status: {val.validation_status}")
+            logger.info(f"   Errors: {actual_errors}")
+        else:
+            logger.info(f"\n⚠️  Validation: Results not available (check session state)")
+        
+        if actual_errors > 0 and val:
+            logger.info(f"   Errors: {val.error_count - actual_errors}")
             logger.info(f"   Summary: {val.summary}")
         
         # Documentation summary
         logger.info(f"\n✅ Documentation:")
         logger.info(f"   README.md generated")
-        if val.error_count > 0:
-            logger.error(f"\n⚠️  Warning: Validation found {val.error_count} errors")
+        
+        # Only show warning if validation actually failed or has real errors
+        if val and (val.validation_status == "failed" or actual_errors > 0):
+            logger.error(f"\n⚠️  Warning: Validation found {actual_errors} error(s)")
             logger.info(f"   Please review the generated code before deploying")
         
         logger.info("\n" + "-" * 80)

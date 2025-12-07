@@ -42,6 +42,21 @@ from pydantic import BaseModel, Field
 # user descriptions like "Create a web app with Cloud Run and PostgreSQL".
 # ============================================================================
 
+class RequirementsComponent(BaseModel):
+    """Individual infrastructure component requirement."""
+    type: str = Field(description="Component type (compute|storage|database|networking|messaging|other)")
+    service: str = Field(description="Specific GCP service name (e.g., cloud_run, gcs, cloud_sql)")
+    requirements: Optional[str] = Field(default=None, description="Service-specific requirements as JSON string")
+    notes: Optional[str] = Field(default=None, description="Additional context")
+
+
+class RequirementsEstimatedScale(BaseModel):
+    """Estimated scale requirements."""
+    users: str = Field(description="Number or range of users")
+    requests_per_second: str = Field(description="Expected RPS or range")
+    data_size: str = Field(description="Estimated data size")
+
+
 class RequirementsOutput(BaseModel):
     """
     Structured output from the Requirements Extraction Agent.
@@ -51,19 +66,19 @@ class RequirementsOutput(BaseModel):
     data format in the pipeline, providing a foundation for architecture design.
     
     Attributes:
-        project_name: Identifier for the infrastructure project
-        infrastructure_type: Category of infrastructure (e.g., "web", "data", "ml")
-        services: List of GCP services needed (e.g., ["cloud_run", "cloud_sql"])
+        application_name: Name of the application/project
+        description: Brief description of the application
+        components: List of infrastructure components with their requirements
+        regions: List of GCP regions for deployment
         environment: Target deployment environment (dev/staging/prod)
-        region: GCP region for resource deployment
-        additional_requirements: Any extra requirements not captured elsewhere
+        estimated_scale: Expected usage scale estimates
     """
-    project_name: str = Field(description="Name of the project")
-    infrastructure_type: str = Field(description="Type of infrastructure")
-    services: List[str] = Field(description="List of GCP services needed")
+    application_name: str = Field(description="Name of the application")
+    description: str = Field(description="Brief description of the application")
+    components: List[RequirementsComponent] = Field(description="Infrastructure components")
+    regions: List[str] = Field(description="GCP regions for deployment")
     environment: str = Field(description="Target environment (dev/staging/prod)")
-    region: str = Field(default="us-central1", description="GCP region")
-    additional_requirements: Optional[List[str]] = Field(default=None, description="Extra requirements")
+    estimated_scale: RequirementsEstimatedScale = Field(description="Expected scale")
 
 
 # ============================================================================
@@ -73,6 +88,24 @@ class RequirementsOutput(BaseModel):
 # The Architecture Agent takes requirements and designs the optimal
 # GCP service topology and Terraform module structure.
 # ============================================================================
+
+class ArchitectureResourceProperty(BaseModel):
+    """Key/value pair describing configurable fields for a Terraform resource."""
+
+    key: str = Field(description="Terraform resource attribute name")
+    value: str = Field(description="Associated value or expression for the attribute")
+
+
+class ArchitectureResource(BaseModel):
+    """Represents an individual Terraform resource within a module."""
+
+    type: str = Field(description="Terraform resource type (e.g., google_cloud_run_service)")
+    name: str = Field(description="Logical name used in HCL for the resource")
+    properties: List[ArchitectureResourceProperty] = Field(
+        default_factory=list,
+        description="List of resource properties expressed as key/value pairs",
+    )
+
 
 class ArchitectureModule(BaseModel):
     """
@@ -90,7 +123,7 @@ class ArchitectureModule(BaseModel):
     """
     module_name: str
     purpose: str
-    resources: List[Dict[str, Any]]
+    resources: List[ArchitectureResource]
     outputs: List[str]
     dependencies: List[str]
 
@@ -172,6 +205,13 @@ class EnvironmentConfig(BaseModel):
     terraform_tfvars_example: str
 
 
+class EnvironmentBundle(BaseModel):
+    """Pairs an environment name with its Terraform configuration."""
+
+    environment_name: str = Field(description="Environment key (e.g., dev, staging, prod)")
+    configuration: EnvironmentConfig = Field(description="Terraform files for this environment")
+
+
 class GeneratorOutput(BaseModel):
     """
     Structured output from the Terraform Generator Agent.
@@ -182,11 +222,11 @@ class GeneratorOutput(BaseModel):
     Attributes:
         terraform_version: Required Terraform version (e.g., "1.5")
         modules: List of reusable Terraform modules
-        environments: Dict mapping environment names to their configurations
+        environments: List of environment bundles with names and configs
     """
     terraform_version: str
     modules: List[TerraformModule]
-    environments: Dict[str, EnvironmentConfig]
+    environments: List[EnvironmentBundle]
 
 
 # ============================================================================
@@ -212,13 +252,13 @@ class ValidationError(BaseModel):
     Attributes:
         severity: Error severity level (error/warning/info)
         file: Path to the file containing the issue
-        message: Short description of the issue (max 100 chars)
-        fix: Suggested fix for the issue (max 100 chars)
+        message: Short description of the issue (max 300 chars)
+        fix: Suggested fix for the issue (max 300 chars)
     """
     severity: Literal["error", "warning", "info"]
     file: str
-    message: str = Field(max_length=100, description="Short error description")
-    fix: str = Field(max_length=100, description="Short fix suggestion")
+    message: str = Field(max_length=300, description="Short error description")
+    fix: str = Field(max_length=300, description="Short fix suggestion")
 
 
 class ValidatorOutput(BaseModel):
@@ -246,7 +286,7 @@ class ValidatorOutput(BaseModel):
     configuration_valid: bool
     errors: List[ValidationError] = Field(default_factory=list, max_length=10)
     error_count: int
-    summary: str = Field(max_length=200, description="One sentence assessment")
+    summary: str = Field(max_length=500, description="One sentence assessment")
 
 
 # ============================================================================

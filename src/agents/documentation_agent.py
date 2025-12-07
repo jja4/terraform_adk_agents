@@ -44,7 +44,7 @@ from pydantic import ValidationError as PydanticValidationError
 from google.adk.agents import LlmAgent
 from google.adk.models.google_llm import Gemini
 from google.genai import types
-from src.schemas import DocumentationOutput
+from src.schemas import DocumentationOutput, GeneratorOutput
 import logging
 
 logger = logging.getLogger(__name__)
@@ -92,7 +92,7 @@ def create_documentation_agent(retry_config: types.HttpRetryOptions) -> LlmAgent
     """
     
     agent = LlmAgent(
-        name="documentation_agent",
+        name="terraform_documentation_agent",
         model=Gemini(
             model="gemini-2.5-flash-lite",
             retry_options=retry_config
@@ -115,37 +115,47 @@ Include these sections (keep brief):
 7. ## Variables (list 3-5 key variables)
 
 Keep the entire README under 500 words.
-Output ONLY markdown - start with # title.""",
-        tools=[]  # Pure LLM reasoning for documentation
+Use the architecture specification {architecture?}, the final Terraform code {terraform_code?}, and the validation summary {validator_results?} to describe the system.
+""",
+        tools=[],  # Pure LLM reasoning for documentation
+        output_schema=DocumentationOutput,
+        input_schema=GeneratorOutput,
+        output_key="documentation"
     )
     
     return agent
 
 
-def parse_documentation(agent_response: str) -> DocumentationOutput:
+def parse_documentation(agent_response) -> DocumentationOutput:
     """
     Parse documentation from agent response.
     
     This function handles the extraction of markdown content from the
-    agent's response, which should be raw markdown (not JSON).
+    agent's response. When using output_schema, ADK may pass a dict directly.
     
     Parsing Strategy:
     -----------------
-    1. Strip whitespace and code block markers
-    2. Extract content from ```markdown blocks if present
-    3. Validate content starts with # (markdown header)
-    4. Add default header if missing
-    
-    Unlike other agents that output JSON, the Documentation Agent
-    outputs raw markdown for easier file writing.
+    1. If already a dict/DocumentationOutput, convert appropriately
+    2. Strip whitespace and code block markers
+    3. Extract content from ```markdown blocks if present
+    4. Validate content starts with # (markdown header)
+    5. Add default header if missing
     
     Args:
-        agent_response: Raw markdown response from documentation agent
+        agent_response: Response from documentation agent (str or dict)
         
     Returns:
         DocumentationOutput with readme field containing markdown
     """
-    response = agent_response.strip()
+    # If already a dict (from output_schema), convert to DocumentationOutput
+    if isinstance(agent_response, dict):
+        return DocumentationOutput(**agent_response)
+    
+    # If it's a DocumentationOutput object (from ADK internal parsing)
+    if isinstance(agent_response, DocumentationOutput):
+        return agent_response
+
+    response = str(agent_response).strip()
     
     logger.debug(f"\n[DEBUG] Raw response length: {len(response)} chars")
     logger.debug(f"[DEBUG] First 200 chars: {response[:200]}")
