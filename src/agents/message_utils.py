@@ -14,18 +14,19 @@ def safe_parse_output(raw: Optional[Any], parser: Callable[[Any], T]) -> Optiona
 
 
 def sanitize_validator_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Trim fields to fit ValidatorOutput schema limits."""
+    """Trim fields to fit ValidatorOutput schema limits (now extended for detail)."""
     sanitized = dict(payload)
     errors = payload.get("errors", []) or []
     sanitized_errors = []
+    
     for error in errors[:10]:
         sanitized_errors.append({
             "severity": error.get("severity", "error"),
             "file": error.get("file", "unknown"),
-            "message": str(error.get("message", ""))[:100],
-            "fix": str(error.get("fix", ""))[:100],
+            "message": str(error.get("message", "")),#[:MESSAGE_LIMIT],
+            "fix": str(error.get("fix", "")),#[:MESSAGE_LIMIT],
         })
     sanitized["errors"] = sanitized_errors
-    sanitized["summary"] = str(payload.get("summary", ""))[:200]
+    # sanitized["summary"] = str(payload.get("summary", ""))
     sanitized["error_count"] = len(sanitized_errors)
     return sanitized

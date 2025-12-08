@@ -249,7 +249,7 @@ async def run_demo():
         logger.info("-" * 80)
         
         # Requirements summary
-        req = results['requirements']
+        req = results.get('requirements', {})
         logger.info(f"\n✅ Requirements:")
         project_name = req.get('project_name') or req.get('application_name', 'N/A')
         logger.info(f"   Application: {project_name}")
@@ -257,13 +257,13 @@ async def run_demo():
         logger.info(f"   Environment: {req.get('environment', 'N/A')}")
         
         # Architecture summary
-        arch = results['architecture']
+        arch = results.get('architecture', {})
         logger.info(f"\n✅ Architecture:")
         logger.info(f"   Name: {arch.get('architecture_name', 'N/A')}")
         logger.info(f"   Modules: {len(arch.get('modules', []))}")
         
         # Terraform summary
-        tf = results['terraform_code']
+        tf = results.get('terraform_code', {})
         logger.info(f"\n✅ Terraform Code:")
         # Count modules and environment files
         module_count = len(tf.get('modules', []))
@@ -282,7 +282,7 @@ async def run_demo():
         logger.info(f"   Total .tf files: {total_files}")
         
         # Validation summary
-        val = results['validation_results']
+        val = results.get('validator_results', {})
         actual_errors = 0  # Initialize before conditional use
         if val:
             # Count only actual errors (severity=error), not warnings
@@ -293,18 +293,11 @@ async def run_demo():
         else:
             logger.info(f"\n⚠️  Validation: Results not available (check session state)")
         
-        if actual_errors > 0 and val:
-            logger.info(f"   Errors: {val.error_count - actual_errors}")
-            logger.info(f"   Summary: {val.summary}")
         
         # Documentation summary
         logger.info(f"\n✅ Documentation:")
         logger.info(f"   README.md generated")
         
-        # Only show warning if validation actually failed or has real errors
-        if val and (val.validation_status == "failed" or actual_errors > 0):
-            logger.error(f"\n⚠️  Warning: Validation found {actual_errors} error(s)")
-            logger.info(f"   Please review the generated code before deploying")
         
         logger.info("\n" + "-" * 80)
         logger.info(f"🎉 Success! All files saved to: {output_dir}")

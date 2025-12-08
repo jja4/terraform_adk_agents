@@ -29,16 +29,16 @@ ADK Features Demonstrated:
 
 Quick Start:
 ------------
-    from src.orchestrator import TerraformGeneratorOrchestrator
+    from src.orchestrator import TerraformOrchestrator
     
-    orchestrator = TerraformGeneratorOrchestrator(output_dir=\"./output\")
+    orchestrator = TerraformOrchestrator(output_dir=\"./output\")
     result = await orchestrator.run(\"Create a web app with Cloud Run\")
 """
 
 __version__ = "0.1.0"
 __author__ = "TerraformAI Team"
 
-from .orchestrator import TerraformOrchestrator, main
+from .orchestrator import TerraformOrchestrator
 from .schemas import (
     RequirementsOutput,
     ArchitectureOutput,

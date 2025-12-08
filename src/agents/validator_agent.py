@@ -471,7 +471,7 @@ RULES:
     return agent
 
 
-def parse_validation_results(agent_response) -> ValidatorOutput:
+def parse_validator_results(agent_response) -> ValidatorOutput:
     """
     Parse validation results from agent response.
     Trust output_schema to return valid JSON.
@@ -491,53 +491,17 @@ def parse_validation_results(agent_response) -> ValidatorOutput:
         raise
 
 
-def should_regenerate(validation_results: ValidatorOutput) -> bool:
-    """
-    Determine if code should be regenerated based on CLI validation results.
-    
-    Decision Logic:
-    ---------------
-    Returns True (send back to Generator) if:
-    - validation_status is "failed"
-    - syntax_valid is False
-    - Any errors have severity="error"
-    
-    Returns False (proceed to Documentation) if:
-    - validation_status is "passed"
-    - Only warnings remain (formatting issues)
-    
-    Args:
-        validation_results: ValidatorOutput from the Validator agent
-        
-    Returns:
-        True if code has errors requiring regeneration
-        False if code is acceptable
-    """
-    if validation_results.validation_status == "failed":
-        return True
-    
-    if not validation_results.syntax_valid:
-        return True
-    
-    has_critical_errors = any(
-        error.severity == "error"
-        for error in validation_results.errors
-    )
-    
-    return has_critical_errors
-
-
-def get_validator_feedback(validation_results: ValidatorOutput) -> str:
+def get_validator_feedback(validator_results: ValidatorOutput) -> str:
     """
     Extract actionable feedback from CLI validation for regeneration.
     
     Args:
-        validation_results: ValidatorOutput with CLI errors to format
+        validator_results: ValidatorOutput with CLI errors to format
         
     Returns:
         Formatted feedback string for the Generator agent
     """
-    errors = validation_results.errors
+    errors = validator_results.errors
     
     feedback_parts = ["Terraform CLI validation found the following issues:\n"]
     

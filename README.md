@@ -306,10 +306,10 @@ $ uv run src/demo.py
 
 ```python
 import asyncio
-from src.orchestrator import TerraformGeneratorOrchestrator
+from src.orchestrator import TerraformOrchestrator
 
 async def generate_infrastructure():
-    orchestrator = TerraformGeneratorOrchestrator(
+    orchestrator = TerraformOrchestrator(
         output_dir="./output",
         max_validation_iterations=20
     )
@@ -323,7 +323,7 @@ async def generate_infrastructure():
     """)
     
     print(f"Generated {len(result['terraform_code']['modules'])} modules")
-    print(f"Validation: {result['validation_results'].validation_status}")
+    print(f"Validation: {result['validator_results'].validation_status}")
 
 asyncio.run(generate_infrastructure())
 ```

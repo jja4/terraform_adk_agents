@@ -61,13 +61,11 @@ from .generator_agent import create_generator_agent, parse_generated_terraform
 from .critic_agent import (
     create_critic_agent,
     parse_critic_results,
-    should_continue_to_validator,
     get_critic_feedback
 )
 from .validator_agent import (
     create_validator_agent,
-    parse_validation_results,
-    should_regenerate,
+    parse_validator_results,
     get_validator_feedback
 )
 from .documentation_agent import (
@@ -89,12 +87,10 @@ __all__ = [
     # Critic Agent (LLM-only review)
     "create_critic_agent",
     "parse_critic_results",
-    "should_continue_to_validator",
     "get_critic_feedback",
     # Validator Agent (CLI validation)
     "create_validator_agent",
-    "parse_validation_results",
-    "should_regenerate",
+    "parse_validator_results",
     "get_validator_feedback",
     # Documentation Agent
     "create_documentation_agent",
