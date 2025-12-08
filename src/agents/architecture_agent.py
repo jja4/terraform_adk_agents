@@ -169,40 +169,19 @@ Assume all GCP services are available and compatible.
 
 def parse_architecture(agent_response) -> Dict[str, Any]:
     """
-    Parse the agent's response and extract the architecture JSON.
-    
-    Args:
-        agent_response: The response from the agent (str or dict)
-        
-    Returns:
-        Parsed architecture dictionary
-        
-    Raises:
-        ValueError: If the response is not valid JSON
+    Parse architecture from agent response.
+    Trust output_schema to return valid JSON.
     """
     # If already a dict (from output_schema), return directly
     if isinstance(agent_response, dict):
         return agent_response
     
-    response = agent_response.strip()
-    
-    # Extract JSON from markdown code blocks anywhere in the response
-    if '```json' in response:
-        json_start = response.find('```json') + 7
-        json_end = response.find('```', json_start)
-        if json_end > json_start:
-            response = response[json_start:json_end].strip()
-    elif '```' in response:
-        json_start = response.find('```') + 3
-        json_end = response.find('```', json_start)
-        if json_end > json_start:
-            potential_json = response[json_start:json_end].strip()
-            if potential_json.startswith('{') or potential_json.startswith('['):
-                response = potential_json
-    
-    response = response.strip()
-    
+    # Fallback for string response
     try:
-        return json.loads(response)
+        data = json.loads(agent_response.strip())
+        logger.info(f"✅ Architecture parsed: {len(data.get('modules', []))} modules, "
+                   f"{len(data.get('environments', []))} environments")
+        return data
     except json.JSONDecodeError as e:
-        raise ValueError(f"Failed to parse architecture JSON: {e}\nResponse: {response[:500]}...")
+        logger.error(f"❌ Failed to parse architecture JSON: {e}")
+        raise ValueError(f"Failed to parse architecture JSON: {e}")

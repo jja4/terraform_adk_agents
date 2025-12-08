@@ -67,7 +67,7 @@ logging.getLogger('google.genai').setLevel(logging.ERROR)
 
 logger = logging.getLogger(__name__)
 
-from src.orchestrator import TerraformGeneratorOrchestrator
+from src.orchestrator import TerraformOrchestrator
 
 
 # Example scenarios for demonstration
@@ -237,7 +237,7 @@ async def run_demo():
     
     # Run the orchestrator
     try:
-        orchestrator = TerraformGeneratorOrchestrator(
+        orchestrator = TerraformOrchestrator(
             output_dir=output_dir,
             max_validation_iterations=20
         )

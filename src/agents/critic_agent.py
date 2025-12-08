@@ -196,73 +196,22 @@ Use the latest Terraform code stored in {terraform_code?} when analyzing.
 
 def parse_critic_results(agent_response) -> ValidatorOutput:
     """
-    Parse critic results from agent response using Pydantic validation.
-    
-    Args:
-        agent_response: Response from critic agent (str or dict)
-        
-    Returns:
-        Validated ValidatorOutput object
+    Parse critic results from agent response.
+    Trust output_schema to return valid JSON.
     """
     # If already a dict (from output_schema), validate directly
     if isinstance(agent_response, dict):
         sanitized_data = sanitize_validator_payload(agent_response)
         return ValidatorOutput(**sanitized_data)
     
-    response = agent_response.strip()
-    
-    # Extract JSON from markdown code blocks
-    if '```json' in response:
-        json_start = response.find('```json') + 7
-        json_end = response.find('```', json_start)
-        if json_end > json_start:
-            response = response[json_start:json_end].strip()
-    elif '```' in response:
-        json_start = response.find('```') + 3
-        json_end = response.find('```', json_start)
-        if json_end > json_start:
-            potential_json = response[json_start:json_end].strip()
-            if potential_json.startswith('{'):
-                response = potential_json
-    
-    response = response.strip()
-    
+    # Fallback for string response
     try:
-        data = json.loads(response)
+        data = json.loads(agent_response.strip())
         sanitized_data = sanitize_validator_payload(data)
         return ValidatorOutput(**sanitized_data)
-    except json.JSONDecodeError as e:
-        # Return a failed result so the Generator gets feedback about the parse error
-        logger.warning(f"Critic response parse error: {e}")
-        return ValidatorOutput(
-            validation_status="failed",
-            syntax_valid=True,
-            configuration_valid=False,
-            errors=[ValidationError(
-                severity="error",
-                file="critic_response",
-                message=f"Critic response was not valid JSON: {str(e)[:60]}",
-                fix="Regenerate code - Critic could not provide structured feedback"
-            )],
-            error_count=1,
-            summary=f"Critic parse error - regenerate code. Raw error: {str(e)[:100]}"
-        )
-    except PydanticValidationError as e:
-        # Return a failed result so the Generator gets feedback
-        logger.warning(f"Critic schema validation error: {e}")
-        return ValidatorOutput(
-            validation_status="failed",
-            syntax_valid=True,
-            configuration_valid=False,
-            errors=[ValidationError(
-                severity="error",
-                file="critic_response",
-                message=f"Critic response schema invalid: {str(e)[:60]}",
-                fix="Regenerate code - Critic feedback didn't match expected format"
-            )],
-            error_count=1,
-            summary=f"Critic schema error - regenerate code. Details: {str(e)[:100]}"
-        )
+    except Exception as e:
+        logger.error(f"❌ Failed to parse critic results: {e}")
+        raise
 
 
 def should_continue_to_validator(critic_results: ValidatorOutput) -> bool:

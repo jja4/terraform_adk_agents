@@ -473,69 +473,22 @@ RULES:
 
 def parse_validation_results(agent_response) -> ValidatorOutput:
     """
-    Parse validation results from agent response using Pydantic validation.
-    
-    Args:
-        agent_response: Response from validation agent (str or dict)
-        
-    Returns:
-        Validated ValidatorOutput object
+    Parse validation results from agent response.
+    Trust output_schema to return valid JSON.
     """
     # If already a dict (from output_schema), validate directly
     if isinstance(agent_response, dict):
         sanitized_data = sanitize_validator_payload(agent_response)
         return ValidatorOutput(**sanitized_data)
     
-    response = agent_response.strip()
-    
-    # Extract JSON from markdown code blocks
-    if '```json' in response:
-        json_start = response.find('```json') + 7
-        json_end = response.find('```', json_start)
-        if json_end > json_start:
-            response = response[json_start:json_end].strip()
-    elif '```' in response:
-        json_start = response.find('```') + 3
-        json_end = response.find('```', json_start)
-        if json_end > json_start:
-            potential_json = response[json_start:json_end].strip()
-            if potential_json.startswith('{'):
-                response = potential_json
-    
-    response = response.strip()
-    
+    # Fallback for string response
     try:
-        data = json.loads(response)
+        data = json.loads(agent_response.strip())
         sanitized_data = sanitize_validator_payload(data)
         return ValidatorOutput(**sanitized_data)
-    except json.JSONDecodeError as e:
-        return ValidatorOutput(
-            validation_status="failed",
-            syntax_valid=False,
-            configuration_valid=False,
-            errors=[ValidationError(
-                severity="error",
-                file="unknown",
-                message="JSON parsing failed",
-                fix="Check response format"
-            )],
-            error_count=1,
-            summary=f"Parse error: {str(e)[:150]}"
-        )
-    except PydanticValidationError as e:
-        return ValidatorOutput(
-            validation_status="failed",
-            syntax_valid=False,
-            configuration_valid=False,
-            errors=[ValidationError(
-                severity="error",
-                file="unknown",
-                message="Schema validation failed",
-                fix="Check ValidatorOutput schema"
-            )],
-            error_count=1,
-            summary=f"Validation error: {str(e)[:150]}"
-        )
+    except Exception as e:
+        logger.error(f"❌ Failed to parse validation results: {e}")
+        raise
 
 
 def should_regenerate(validation_results: ValidatorOutput) -> bool:
@@ -574,7 +527,7 @@ def should_regenerate(validation_results: ValidatorOutput) -> bool:
     return has_critical_errors
 
 
-def get_feedback_for_regeneration(validation_results: ValidatorOutput) -> str:
+def get_validator_feedback(validation_results: ValidatorOutput) -> str:
     """
     Extract actionable feedback from CLI validation for regeneration.
     

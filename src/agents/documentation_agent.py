@@ -129,64 +129,25 @@ Use the architecture specification {architecture?}, the final Terraform code {te
 def parse_documentation(agent_response) -> DocumentationOutput:
     """
     Parse documentation from agent response.
-    
-    This function handles the extraction of markdown content from the
-    agent's response. When using output_schema, ADK may pass a dict directly.
-    
-    Parsing Strategy:
-    -----------------
-    1. If already a dict/DocumentationOutput, convert appropriately
-    2. Strip whitespace and code block markers
-    3. Extract content from ```markdown blocks if present
-    4. Validate content starts with # (markdown header)
-    5. Add default header if missing
-    
-    Args:
-        agent_response: Response from documentation agent (str or dict)
-        
-    Returns:
-        DocumentationOutput with readme field containing markdown
+    Trust output_schema to return valid JSON.
     """
     # If already a dict (from output_schema), convert to DocumentationOutput
     if isinstance(agent_response, dict):
         return DocumentationOutput(**agent_response)
     
-    # If it's a DocumentationOutput object (from ADK internal parsing)
+    # If it's already a DocumentationOutput object
     if isinstance(agent_response, DocumentationOutput):
         return agent_response
 
-    response = str(agent_response).strip()
-    
-    logger.debug(f"\n[DEBUG] Raw response length: {len(response)} chars")
-    logger.debug(f"[DEBUG] First 200 chars: {response[:200]}")
-    
-    # Remove any markdown code blocks if present
-    if '```markdown' in response:
-        start = response.find('```markdown') + 11
-        end = response.find('```', start)
-        if end > start:
-            response = response[start:end].strip()
-            logger.debug(f"[DEBUG] Extracted from markdown block")
-    elif response.startswith('```') and '```' in response[3:]:
-        # Generic code block
-        start = response.find('```') + 3
-        end = response.rfind('```')
-        if end > start:
-            response = response[start:end].strip()
-            logger.debug(f"[DEBUG] Extracted from code block")
-    
-    # Clean up the response
-    response = response.strip()
-    
-    # Validate it looks like markdown (starts with # or has markdown headers)
-    if not response.startswith('#') and '\n#' not in response:
-        logger.warning(f"⚠️  Response doesn't look like markdown, adding header")
-        response = "# Infrastructure Documentation\n\n" + response
-    
-    # Create DocumentationOutput with the markdown content
-    doc = DocumentationOutput(readme=response)
-    logger.info(f"✅ Documentation parsed successfully ({len(doc.readme)} chars in README)")
-    return doc
+    # Fallback for string response
+    try:
+        data = json.loads(str(agent_response).strip())
+        doc = DocumentationOutput(**data)
+        logger.info(f"✅ Documentation parsed successfully ({len(doc.readme)} chars in README)")
+        return doc
+    except Exception as e:
+        logger.error(f"❌ Failed to parse documentation: {e}")
+        raise
 
 
 def save_documentation_to_files(

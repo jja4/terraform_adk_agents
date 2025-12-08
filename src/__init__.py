@@ -38,7 +38,7 @@ Quick Start:
 __version__ = "0.1.0"
 __author__ = "TerraformAI Team"
 
-from .orchestrator import TerraformGeneratorOrchestrator, main
+from .orchestrator import TerraformOrchestrator, main
 from .schemas import (
     RequirementsOutput,
     ArchitectureOutput,
@@ -54,7 +54,7 @@ from .schemas import (
 
 __all__ = [
     # Main orchestrator
-    "TerraformGeneratorOrchestrator",
+    "TerraformOrchestrator",
     "main",
     # Schemas
     "RequirementsOutput",

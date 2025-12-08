@@ -193,60 +193,23 @@ def parse_requirements(agent_response) -> Dict[str, Any]:
     """
     Parse the agent's response and extract the JSON requirements.
     
-    This function handles the extraction and validation of JSON from the
-    LLM's response, which may include markdown code blocks or other formatting.
-    When using output_schema, ADK may pass a dict directly.
-    
-    JSON Extraction Strategy:
-    -------------------------
-    1. If already a dict, return it directly
-    2. Check for ```json code blocks (preferred LLM output format)
-    3. Check for generic ``` code blocks
-    4. Fall back to raw text parsing
-    
-    Error Handling:
-    ---------------
-    If JSON parsing fails, raises ValueError with the first 500 characters
-    of the response for debugging.
+    With output_schema, ADK returns structured output as dict.
     
     Args:
-        agent_response: The response from the agent (str or dict)
+        agent_response: The response from the agent (dict or str)
         
     Returns:
-        Parsed requirements dictionary with keys:
-        - application_name: str
-        - components: List[dict]
-        - environment: str
-        - regions: List[str]
-        - estimated_scale: dict
+        Parsed requirements dictionary
         
     Raises:
-        ValueError: If the response cannot be parsed as valid JSON
+        ValueError: If the response is not valid JSON
     """
-    # If already a dict (from output_schema), return directly
+    # ADK automatically parses JSON when output_schema is used
     if isinstance(agent_response, dict):
         return agent_response
     
-    # Try to extract JSON from the response
-    response = agent_response.strip()
-    
-    # Extract JSON from markdown code blocks anywhere in the response
-    if '```json' in response:
-        json_start = response.find('```json') + 7
-        json_end = response.find('```', json_start)
-        if json_end > json_start:
-            response = response[json_start:json_end].strip()
-    elif '```' in response:
-        json_start = response.find('```') + 3
-        json_end = response.find('```', json_start)
-        if json_end > json_start:
-            potential_json = response[json_start:json_end].strip()
-            if potential_json.startswith('{') or potential_json.startswith('['):
-                response = potential_json
-    
-    response = response.strip()
-    
+    # Fallback for rare edge cases
     try:
-        return json.loads(response)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Failed to parse requirements JSON: {e}\nResponse: {response[:500]}...")
+        return json.loads(agent_response)
+    except Exception as e:
+        raise ValueError(f"Model failed to generate valid JSON: {e}")

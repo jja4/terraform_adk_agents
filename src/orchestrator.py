@@ -3,23 +3,23 @@ Orchestrator Module - Sequential Workflow Runner
 ================================================
 
 This module implements the central orchestration logic for the TerraformAI
-multi-agent system using ADK’s workflow agents. A `SequentialAgent` drives the
-overall pipeline, and a `LoopAgent` handles the Generator → Critic → Validator
-feedback loop.
+multi-agent system using ADK’s workflow agents.  
 
 ADK Features Demonstrated:
 --------------------------
 1. MULTI-AGENT SYSTEM: Requirements, Architecture, Generator, Critic, Validator, Documentation agents
-2. WORKFLOW AGENTS: SequentialAgent orchestrates stages; LoopAgent drives validation iterations
-3. LOOP EXIT MONITORING: Custom LoopExitAgent watches for convergence or stagnation
-4. SESSIONS & MEMORY: InMemorySessionService stores shared state for the entire workflow
-5. STATE MANAGEMENT: Output keys feed the downstream agents automatically
-6. OBSERVABILITY: Structured logging around workflow execution
+2. ISOLATED SESSIONS: Three distinct sessions prevent context bloat
+3. MANUAL ORCHESTRATION: Custom validation loop with precise control
+4. STATE MANAGEMENT: Results passed between sessions, not conversation history
+5. OBSERVABILITY: Structured logging around workflow execution
 
 Architecture:
 -------------
-    User Input -> Requirements Agent -> Architecture Agent -> 
-    LoopAgent(Generator, Critic, Validator, LoopExitAgent) -> Documentation Agent -> Output
+    User Input -> [SESSION_PLANNING] Requirements Agent -> Architecture Agent ->
+    STATE INJECTION: architecture/requirements -> SESSION_CODING ->
+    [SESSION_CODING] Generator <-> Critic <-> Validator (loop with feedback) ->
+    STATE INJECTION: final code -> SESSION_DOCS ->
+    [SESSION_DOCS] Documentation Agent -> Output
 
 Usage:
 ------
@@ -36,7 +36,7 @@ import logging
 from typing import AsyncGenerator, Dict, Any, Optional
 
 from dotenv import load_dotenv
-from google.adk.agents import BaseAgent, LoopAgent, SequentialAgent
+from google.adk.agents import BaseAgent
 from google.adk.agents.invocation_context import InvocationContext
 from google.adk.events.event import Event
 from google.adk.events.event_actions import EventActions
@@ -65,14 +65,16 @@ from src.agents.documentation_agent import (
     parse_documentation,
     save_documentation_to_files,
 )
-from src.agents.loop_exit_agent import LoopExitAgent
 from src.agents.message_utils import safe_parse_output
 from src.schemas import ValidatorOutput
 
-WORKFLOW_SESSION_ID = "terraform_workflow"
+# Isolated sessions for distinct workflow stages
+SESSION_PLANNING = "planning_session"    # Requirements + Architecture
+SESSION_CODING = "coding_session"        # Generator + Critic + Validator loop
+SESSION_DOCS = "docs_session"            # Documentation (only needs final code)
 
 
-class TerraformGeneratorOrchestrator:
+class TerraformOrchestrator:
     """Orchestrates the Terraform workflow using ADK Sequential/Loop agents."""
 
     def __init__(
@@ -102,40 +104,35 @@ class TerraformGeneratorOrchestrator:
         self.validator_agent = create_validator_agent(self.retry_config)
         self.documentation_agent = create_documentation_agent(self.retry_config)
 
-        # Simple sequential workflow without loop agent
-        self.workflow_agent = SequentialAgent(
-            name="terraform_workflow",
-            description="Runs requirements, architecture, and documentation in order.",
-            sub_agents=[
-                self.requirements_agent,
-                self.architecture_agent,
-                # validation loop handled manually
-                self.documentation_agent,
-            ],
-        )
-
         from google.adk.sessions import InMemorySessionService
 
         self.session_service = InMemorySessionService()
-        self.workflow_runner = Runner(
-            agent=self.workflow_agent,
-            app_name="agents",
-            session_service=self.session_service,
-        )
 
-        logger.info("Initialized sequential orchestrator without loop agent")
+        logger.info("Initialized orchestrator with isolated sessions")
 
     async def _initialize_sessions(self) -> None:
+        """Create isolated sessions for each workflow stage."""
         user_id = "user"
         app_name = "agents"
-        try:
-            await self.session_service.create_session(
-                app_name=app_name,
-                user_id=user_id,
-                session_id=WORKFLOW_SESSION_ID,
-            )
-        except Exception:
-            pass
+        for session_id in [SESSION_PLANNING, SESSION_CODING, SESSION_DOCS]:
+            try:
+                session = await self.session_service.create_session(
+                    app_name=app_name,
+                    user_id=user_id,
+                    session_id=session_id,
+                )
+                # Ensure state dict exists
+                if not hasattr(session, 'state') or session.state is None:
+                    session.state = {}
+            except Exception as e:
+                # Session might already exist, get it and ensure state exists
+                session = await self.session_service.get_session(
+                    app_name=app_name,
+                    user_id=user_id,
+                    session_id=session_id,
+                )
+                if session and (not hasattr(session, 'state') or session.state is None):
+                    session.state = {}
 
     async def run(self, user_input: str) -> Dict[str, Any]:
         await self._initialize_sessions()
@@ -147,21 +144,65 @@ class TerraformGeneratorOrchestrator:
         print(f"User Input: {user_input[:80]}...")
         print()
 
-        # Run requirements and architecture first
-        session = await self._run_initial_workflow(user_input)
+        # --- PHASE 1: PLANNING ---
+        # Run requirements and architecture in SESSION_PLANNING
+        session_planning = await self._run_initial_workflow(user_input)
         
-        # Run custom validation loop
-        loop_iterations, loop_reason = await self._run_validation_loop(session)
+        # --- PHASE 2: HAND-OFF ---
+        # Extract planning artifacts from SESSION_PLANNING
+        architecture = session_planning.state.get("architecture")
+        requirements = session_planning.state.get("requirements")
         
-        # Run documentation
-        await self._run_documentation(session)
+        if not architecture:
+            raise RuntimeError("Architecture not found in planning session")
         
-        # Get final session state after all steps
-        final_session = await self.session_service.get_session(
+        # Inject artifacts into SESSION_CODING (clean context window)
+        session_coding = await self.session_service.get_session(
             app_name="agents",
             user_id="user",
-            session_id=WORKFLOW_SESSION_ID,
+            session_id=SESSION_CODING,
         )
+        session_coding.state["architecture"] = architecture
+        session_coding.state["requirements"] = requirements
+        
+        print("🔄 STATE INJECTION: Planning artifacts → Coding session")
+        print(f"   Architecture: ✓")
+        print(f"   Requirements: ✓")
+        print()
+        
+        # Create initial context message for generator
+        initial_context = f"""You are implementing the following Terraform architecture.
+
+            ARCHITECTURE SPECIFICATION:
+            {json.dumps(architecture, indent=2)}
+
+            Generate the complete Terraform code following this architecture."""
+        
+        # --- PHASE 3: CODING LOOP ---
+        # Run validation loop in SESSION_CODING with injected context
+        loop_iterations, loop_reason = await self._run_validation_loop(SESSION_CODING, initial_context)
+        
+        # --- PHASE 4: DOCUMENTATION ---
+        # Run documentation in SESSION_DOCS
+        await self._run_documentation()
+        
+        # Get final session states
+        session_coding = await self.session_service.get_session(
+            app_name="agents",
+            user_id="user",
+            session_id=SESSION_CODING,
+        )
+        session_docs = await self.session_service.get_session(
+            app_name="agents",
+            user_id="user",
+            session_id=SESSION_DOCS,
+        )
+        
+        # Merge results from coding and docs sessions
+        final_session = session_coding
+        final_session.state['documentation'] = session_docs.state.get('documentation')
+        final_session.state['requirements'] = requirements
+        final_session.state['architecture'] = architecture
         
         # Get final outputs
         outputs = self._parse_session_outputs(final_session)
@@ -200,7 +241,7 @@ class TerraformGeneratorOrchestrator:
         }
 
     async def _run_initial_workflow(self, user_input: str):
-        """Run requirements and architecture agents."""
+        """Run requirements and architecture agents in SESSION_PLANNING."""
         from google.adk.runners import Runner
         
         query_content = types.Content(
@@ -212,10 +253,10 @@ class TerraformGeneratorOrchestrator:
         requirements_runner = Runner(agent=self.requirements_agent, app_name="agents", session_service=self.session_service)
         architecture_runner = Runner(agent=self.architecture_agent, app_name="agents", session_service=self.session_service)
         
-        # Run requirements agent
+        # Run requirements agent in SESSION_PLANNING
         async for event in requirements_runner.run_async(
             user_id="user",
-            session_id=WORKFLOW_SESSION_ID,
+            session_id=SESSION_PLANNING,
             new_message=query_content,
         ):
             pass
@@ -223,7 +264,7 @@ class TerraformGeneratorOrchestrator:
         session = await self.session_service.get_session(
             app_name="agents",
             user_id="user",
-            session_id=WORKFLOW_SESSION_ID,
+            session_id=SESSION_PLANNING,
         )
         
         req = session.state.get("requirements")
@@ -244,14 +285,14 @@ class TerraformGeneratorOrchestrator:
                 print("✅ Requirements extracted")
                 print()
         
-        # Run architecture agent - provide an empty message to trigger it
+        # Run architecture agent in SESSION_PLANNING - provide an empty message to trigger it
         arch_message = types.Content(
             role="user",
             parts=[types.Part(text="")],
         )
         async for event in architecture_runner.run_async(
             user_id="user",
-            session_id=WORKFLOW_SESSION_ID,
+            session_id=SESSION_PLANNING,
             new_message=arch_message,
         ):
             pass
@@ -259,7 +300,7 @@ class TerraformGeneratorOrchestrator:
         session = await self.session_service.get_session(
             app_name="agents",
             user_id="user",
-            session_id=WORKFLOW_SESSION_ID,
+            session_id=SESSION_PLANNING,
         )
         
         arch = session.state.get("architecture")
@@ -279,214 +320,108 @@ class TerraformGeneratorOrchestrator:
                 print("✅ Architecture designed")
                 print()
         
-        return await self.session_service.get_session(
-            app_name="agents",
-            user_id="user",
-            session_id=WORKFLOW_SESSION_ID,
-        )
+        return session
 
-    async def _run_validation_loop(self, session) -> tuple[int, str]:
+    async def _run_validation_loop(self, session_id: str, initial_context: str) -> tuple[int, str]:
         """
-        Run the validation loop: Generator → Critic → (if pass) → Validator
-        Returns (iterations, exit_reason)
+        Runs the loop with EXPLICIT feedback passing to prevent stagnation.
         """
         print("-" * 80)
         print("STEP 3: Validation Loop")
         print("-" * 80)
-        print(f"🔍 VALIDATION LOOP (max {self.max_validation_iterations} iterations)")
-        print("   Generator → Critic → Validator (conditional)")
-        print()
-        
-        iteration = 0
-        stagnant_count = 0
-        last_error_signature = None
-        
+
+        # The message we send to the generator. 
+        # Starts with the architecture, updates with errors on failure.
+        current_feedback_message = (
+            f"Generate the Terraform code based on this architecture:\n{initial_context}"
+        )
+
         from google.adk.runners import Runner
         
-        # Create individual runners for each agent
+        # All runners use the CODING session
         generator_runner = Runner(agent=self.generator_agent, app_name="agents", session_service=self.session_service)
         critic_runner = Runner(agent=self.critic_agent, app_name="agents", session_service=self.session_service)
         validator_runner = Runner(agent=self.validator_agent, app_name="agents", session_service=self.session_service)
-        
+
         for iteration in range(1, self.max_validation_iterations + 1):
-            print(f"🔄 Iteration {iteration}/{self.max_validation_iterations}")
+            print(f"\n🔄 Iteration {iteration}/{self.max_validation_iterations}")
+
+            # 1. RUN GENERATOR
+            # We explicitly pass the feedback (or initial arch) as the user message
+            print(f"   Drafting code... (Input: {len(current_feedback_message)} chars)")
+            gen_msg = types.Content(role="user", parts=[types.Part(text=current_feedback_message)])
+            async for _ in generator_runner.run_async(user_id="user", session_id=session_id, new_message=gen_msg): pass
+
+            # 2. RUN CRITIC
+            # Critic looks at the state (which generator just updated), so we trigger it with a generic prompt
+            print("   Reviewing code...")
+            critic_msg = types.Content(role="user", parts=[types.Part(text="Review the latest code generated.")])
+            async for _ in critic_runner.run_async(user_id="user", session_id=session_id, new_message=critic_msg): pass
             
-            # Run Generator
-            gen_message = types.Content(
-                role="user",
-                parts=[types.Part(text="")],
-            )
-            async for event in generator_runner.run_async(
-                user_id="user",
-                session_id=WORKFLOW_SESSION_ID,
-                new_message=gen_message,
-            ):
-                pass  # Just run it, state is updated
-            
-            session = await self.session_service.get_session(app_name="agents", user_id="user", session_id=WORKFLOW_SESSION_ID)
-            
-            # Run Critic
-            critic_message = types.Content(
-                role="user",
-                parts=[types.Part(text="")],
-            )
-            async for event in critic_runner.run_async(
-                user_id="user",
-                session_id=WORKFLOW_SESSION_ID,
-                new_message=critic_message,
-            ):
-                pass
-            
-            session = await self.session_service.get_session(app_name="agents", user_id="user", session_id=WORKFLOW_SESSION_ID)
+            # Check Critic Results
+            session = await self.session_service.get_session(app_name="agents", user_id="user", session_id=session_id)
             critic_results = safe_parse_output(session.state.get("critic_results"), parse_critic_results)
-            
+
             if critic_results and critic_results.validation_status == "failed":
-                # Critic found errors - show them and loop back to generator
-                print(f"❌ Critic review failed with {critic_results.error_count} issue(s)")
-                for i, err in enumerate(critic_results.errors[:3], 1):
-                    print(f"   {i}. [{err.severity.upper()}] {err.file}: {err.message}")
-                if len(critic_results.errors) > 3:
-                    print(f"   ... and {len(critic_results.errors) - 3} more")
-                print()
-                
-                # Check for stagnation - exact error signature matching
-                error_sig = str([(e.file, e.message) for e in critic_results.errors])
-                if error_sig == last_error_signature:
-                    stagnant_count += 1
-                    if stagnant_count >= self.max_stagnant_iterations:
-                        print(f"⚠️  Detected stagnation: Same errors repeated {stagnant_count} times")
-                        print(f"   Injecting additional context to force different approach...")
-                        print()
-                        # Inject context to force generator to try something different
-                        stagnation_context = f"""
-                        IMPORTANT: You have generated similar code {stagnant_count} times with the same errors.
-                        The previous approaches are NOT working. You MUST try a completely different solution:
-                        - Use different resource configurations
-                        - Try alternative GCP services if applicable  
-                        - Restructure the module design
-                        - Change your approach to fixing these errors
-                        
-                        Previous errors that keep repeating:
-                        {chr(10).join(f"- {e.file}: {e.message}" for e in critic_results.errors[:5])}
-                        
-                        DO NOT repeat the same solution. Try something fundamentally different.
-                        """
-                        # Inject context into session state (in-memory, will persist)
-                        session = await self.session_service.get_session(
-                            app_name="agents", user_id="user", session_id=WORKFLOW_SESSION_ID
-                        )
-                        if session and session.state:
-                            session.state['stagnation_hint'] = stagnation_context
-                        stagnant_count = 0  # Reset after intervention
-                        continue  # Try again with new context
-                else:
-                    stagnant_count = 0
-                last_error_signature = error_sig
-                continue  # Back to generator
-            
-            print("✅ Critic review passed")
-            
-            # Run Validator (only if critic passed)
-            validator_message = types.Content(
-                role="user",
-                parts=[types.Part(text="")],
-            )
-            print("Running validator...")
-            validator_error = None
-            async for event in validator_runner.run_async(
-                user_id="user",
-                session_id=WORKFLOW_SESSION_ID,
-                new_message=validator_message,
-            ):
-                # Check for errors in the event stream
-                if hasattr(event, 'error') and event.error:
-                    validator_error = event.error
-                    print(f"⚠️  Validator error: {validator_error}")
-            
-            if validator_error:
-                print(f"❌ Validator agent encountered an error:")
-                print(f"   {validator_error}")
-                print(f"   Retrying from generator...")
-                print()
-                continue  # Retry from generator
-            
-            # Fetch session to ensure validator results are available
-            session = await self.session_service.get_session(app_name="agents", user_id="user", session_id=WORKFLOW_SESSION_ID)
+                print(f"   ❌ Critic Rejected: {critic_results.summary}")
+                # CRITICAL FIX: Get the text feedback and set it for the next generator run
+                from src.agents.critic_agent import get_critic_feedback
+                current_feedback_message = get_critic_feedback(critic_results)
+                continue # Loop back to Generator
+
+            # 3. RUN VALIDATOR (Only if Critic passed)
+            print("   Running Terraform Validator...")
+            val_msg = types.Content(role="user", parts=[types.Part(text="Run validation tools on the code.")])
+            async for _ in validator_runner.run_async(user_id="user", session_id=session_id, new_message=val_msg): pass
+
+            # Check Validator Results
+            session = await self.session_service.get_session(app_name="agents", user_id="user", session_id=session_id)
             validator_results = safe_parse_output(session.state.get("validator_results"), parse_validation_results)
-            
-            # Check if validator results exist
-            if not validator_results:
-                print("⚠️  Warning: Validator results not found in session state")
-                print(f"   Session state keys: {list(session.state.keys())}")
-                print(f"   This indicates the validator agent failed to save results.")
-                print(f"   Continuing to next iteration to retry...")
-                print()
-                continue  # Retry from generator
-            
-            # Check validator results
-            if validator_results.validation_status == "failed":
-                # Validator found errors - show them and loop back to generator
-                actual_errors = [e for e in validator_results.errors if e.severity == "error"]
-                if actual_errors:
-                    print(f"❌ Validator found {len(actual_errors)} error(s)")
-                    for i, err in enumerate(actual_errors[:3], 1):
-                        print(f"   {i}. [{err.severity.upper()}] {err.file}: {err.message}")
-                    if len(actual_errors) > 3:
-                        print(f"   ... and {len(actual_errors) - 3} more")
-                    print()
-                    
-                    # Check for stagnation - exact error signature matching
-                    error_sig = str([(e.file, e.message) for e in actual_errors])
-                    if error_sig == last_error_signature:
-                        stagnant_count += 1
-                        if stagnant_count >= self.max_stagnant_iterations:
-                            print(f"⚠️  Detected stagnation: Same validation errors repeated {stagnant_count} times")
-                            print(f"   Injecting additional context to force different approach...")
-                            print()
-                            # Inject context to force generator to try something different
-                            stagnation_context = f"""
-                            IMPORTANT: Terraform validation has failed {stagnant_count} times with identical errors.
-                            Your previous fixes are NOT working. You MUST try a completely different approach:
-                            - Rewrite the resource configurations from scratch
-                            - Change module structure or dependencies
-                            - Use different Terraform patterns
-                            - Consult Terraform documentation for these specific errors
-                            
-                            Validation errors that keep repeating:
-                            {chr(10).join(f"- {e.file}: {e.message}" for e in actual_errors[:5])}
-                            
-                            DO NOT repeat the same fixes. Try something fundamentally different.
-                            """
-                            # Inject context into session state (in-memory, will persist)
-                            session = await self.session_service.get_session(
-                                app_name="agents", user_id="user", session_id=WORKFLOW_SESSION_ID
-                            )
-                            if session and session.state:
-                                session.state['stagnation_hint'] = stagnation_context
-                            stagnant_count = 0  # Reset after intervention
-                            continue  # Try again with new context
-                    else:
-                        stagnant_count = 0
-                    last_error_signature = error_sig
-                    continue  # Back to generator
-            
-            # Both passed!
-            print("✅ Validation PASSED!")
-            print()
+
+            if validator_results and validator_results.validation_status == "failed":
+                print(f"   ❌ Validator Failed: {validator_results.summary}")
+                # CRITICAL FIX: Get text feedback for next run
+                from src.agents.validator_agent import get_feedback_for_regeneration
+                current_feedback_message = get_feedback_for_regeneration(validator_results)
+                continue # Loop back to Generator
+
+            # If we get here, everything passed
             return iteration, "validation_success"
-        
-        # Max iterations reached
+
         return self.max_validation_iterations, "max_iterations"
 
-    async def _run_documentation(self, session):
-        """Run the documentation agent."""
+    async def _run_documentation(self):
+        """Run the documentation agent in SESSION_DOCS (isolated, only needs final code)."""
         from google.adk.runners import Runner
+        
+        # Transfer only final results from SESSION_CODING to SESSION_DOCS
+        session_coding = await self.session_service.get_session(
+            app_name="agents",
+            user_id="user",
+            session_id=SESSION_CODING,
+        )
+        session_docs = await self.session_service.get_session(
+            app_name="agents",
+            user_id="user",
+            session_id=SESSION_DOCS,
+        )
+        # Copy only what's needed: final code and architecture (no conversation history)
+        session_docs.state['terraform_code'] = session_coding.state.get('terraform_code')
+        session_docs.state['architecture'] = session_coding.state.get('architecture')
+        session_docs.state['requirements'] = session_coding.state.get('requirements')
+        
+        print("🔄 STATE INJECTION: Final code artifacts → Docs session")
+        print(f"   Terraform code: ✓")
+        print(f"   Architecture: ✓")
+        print(f"   Requirements: ✓")
+        print()
         
         doc_runner = Runner(agent=self.documentation_agent, app_name="agents", session_service=self.session_service)
         
         print("-" * 80)
         print("STEP 4: Documentation Generation")
         print("-" * 80)
+        print(f"Session: {SESSION_DOCS} (isolated, only final code)")
         
         doc_message = types.Content(
             role="user",
@@ -494,136 +429,13 @@ class TerraformGeneratorOrchestrator:
         )
         async for event in doc_runner.run_async(
             user_id="user",
-            session_id=WORKFLOW_SESSION_ID,
+            session_id=SESSION_DOCS,
             new_message=doc_message,
         ):
             pass
         
         print("✅ Documentation generated")
         print()
-
-    async def _run_workflow(self, user_input: str):
-        """Run the workflow and log progress as events stream in."""
-        query_content = types.Content(
-            role="user",
-            parts=[types.Part(text=user_input)],
-        )
-        
-        # Track which agents have completed for logging
-        completed_agents = set()
-        current_loop_iteration = 0
-        
-        async for event in self.workflow_runner.run_async(
-            user_id="user",
-            session_id=WORKFLOW_SESSION_ID,
-            new_message=query_content,
-        ):
-            # Log progress based on event author
-            author = getattr(event, "author", None)
-            if not author:
-                continue
-                
-            # Get current session state for context
-            session = await self.session_service.get_session(
-                app_name="agents",
-                user_id="user",
-                session_id=WORKFLOW_SESSION_ID,
-            )
-            state = session.state if session else {}
-            
-            # Log step completion based on agent
-            if author == "requirements_extraction_agent" and author not in completed_agents:
-                completed_agents.add(author)
-                req = state.get("requirements")
-                if req:
-                    try:
-                        parsed = parse_requirements(req)
-                        print("-" * 80)
-                        print("STEP 1: Requirements Extraction")
-                        print("-" * 80)
-                        print(f"✅ Requirements extracted: {parsed.get('application_name', 'N/A')}")
-                        print(f"   Components: {len(parsed.get('components', []))}")
-                        print(f"   Full requirements JSON: {parsed}")
-                    except Exception:
-                        print("-" * 80)
-                        print("STEP 1: Requirements Extraction")
-                        print("-" * 80)
-                        print("✅ Requirements extracted")
-                        print()
-                        
-            elif author == "architecture_design_agent" and author not in completed_agents:
-                completed_agents.add(author)
-                arch = state.get("architecture")
-                if arch:
-                    try:
-                        parsed = parse_architecture(arch)
-                        print("-" * 80)
-                        print("STEP 2: Architecture Design")
-                        print("-" * 80)
-                        print(f"✅ Architecture designed: {parsed.get('architecture_name', 'N/A')}")
-                        print(f"   Modules: {len(parsed.get('modules', []))}")
-                        print()
-                    except Exception:
-                        print("-" * 80)
-                        print("STEP 2: Architecture Design")
-                        print("-" * 80)
-                        print("✅ Architecture designed")
-                        print()
-            
-            elif author == "terraform_generator_agent" and "validation_header_printed" not in completed_agents:
-                # First time generator runs, print validation loop header
-                completed_agents.add("validation_header_printed")
-                print("-" * 80)
-                print("STEP 3: Validation Loop")
-                print("-" * 80)
-                print(f"🔍 VALIDATION LOOP (max {self.max_validation_iterations} iterations)")
-                print("   🧠 Generator, Critic & Validator share session for memory")
-                print()
-                
-            elif author == "loop_exit_agent":
-                # Loop exit agent runs at the end of each iteration
-                # Read the iteration counter AFTER it's been incremented
-                pass  # We'll log on next validator run
-                
-            elif author == "validator_agent":
-                # Log after each validator run - get the iteration AFTER loop_exit incremented it
-                iteration = state.get("loop_iteration", 1)
-                validator_raw = state.get("validator_results")
-                if validator_raw:
-                    try:
-                        results = safe_parse_output(validator_raw, parse_validation_results)
-                        if results and results.validation_status == "passed":
-                            print(f"🔄 Iteration {iteration}/{self.max_validation_iterations}")
-                            print(f"✅ Validation PASSED!")
-                            print()
-                        elif results:
-                            print(f"🔄 Iteration {iteration}/{self.max_validation_iterations}")
-                            print(f"❌ Validation failed with {results.error_count} error(s)")
-                            for i, err in enumerate(results.errors[:3], 1):
-                                print(f"   {i}. [{err.severity.upper()}] {err.file}: {err.message}")
-                            if len(results.errors) > 3:
-                                print(f"   ... and {len(results.errors) - 3} more")
-                            print()
-                    except Exception:
-                        print(f"🔄 Iteration {iteration}/{self.max_validation_iterations}")
-                        print()
-                            
-            elif author == "documentation_agent" and author not in completed_agents:
-                completed_agents.add(author)
-                print("-" * 80)
-                print("STEP 4: Documentation Generation")
-                print("-" * 80)
-                print("✅ Documentation generated")
-                print()
-        
-        session = await self.session_service.get_session(
-            app_name="agents",
-            user_id="user",
-            session_id=WORKFLOW_SESSION_ID,
-        )
-        if not session:
-            raise RuntimeError("Failed to read workflow session state")
-        return session
 
     def _parse_session_outputs(self, session) -> Dict[str, Any]:
         state = session.state
@@ -705,7 +517,7 @@ class TerraformGeneratorOrchestrator:
 
 
 async def main(user_input: str, output_dir: str = "./output") -> Dict[str, Any]:
-    orchestrator = TerraformGeneratorOrchestrator(output_dir=output_dir)
+    orchestrator = TerraformOrchestrator(output_dir=output_dir)
     return await orchestrator.run(user_input)
 
 

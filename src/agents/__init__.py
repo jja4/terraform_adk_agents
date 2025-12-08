@@ -68,7 +68,7 @@ from .validator_agent import (
     create_validator_agent,
     parse_validation_results,
     should_regenerate,
-    get_feedback_for_regeneration
+    get_validator_feedback
 )
 from .documentation_agent import (
     create_documentation_agent,
@@ -95,7 +95,7 @@ __all__ = [
     "create_validator_agent",
     "parse_validation_results",
     "should_regenerate",
-    "get_feedback_for_regeneration",
+    "get_validator_feedback",
     # Documentation Agent
     "create_documentation_agent",
     "parse_documentation",
