@@ -120,6 +120,9 @@ def create_generator_agent(retry_config: types.HttpRetryOptions) -> LlmAgent:
             retry_options=retry_config
         ),
         description="Generates production-ready Terraform code for GCP infrastructure.",
+        input_schema=ArchitectureOutput,
+        output_schema=GeneratorOutput,
+        output_key="terraform_code",  # Save to session.state['terraform_code']
         instruction="""You are an expert Terraform developer specializing in Google Cloud Platform.
 
 **OUTPUT FORMAT - CRITICAL:**
@@ -176,9 +179,6 @@ You must address the user's specific feedback in your code.
 
 NO tools available. Generate the complete JSON structure now.
 """,
-        input_schema=ArchitectureOutput,
-        output_schema=GeneratorOutput,
-        output_key="terraform_code"
     )
     
     return agent

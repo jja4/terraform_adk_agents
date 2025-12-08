@@ -31,7 +31,7 @@ Design Rationale:
 """
 
 from typing import List, Dict, Any, Optional, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 # ============================================================================
@@ -245,20 +245,35 @@ class ValidationError(BaseModel):
     """
     Represents a single validation error or warning.
     
-    Design Note: Message and fix fields have max_length constraints
-    to ensure the validation feedback fits within LLM context limits
-    during the feedback loop.
+    Design Note: Message, fix, and code_snippet fields have max_length 
+    constraints to ensure the validation feedback fits within LLM context limits
+    during the feedback loop. Fields are automatically truncated if they exceed
+    the limits (safety net for verbose LLM outputs).
     
     Attributes:
         severity: Error severity level (error/warning/info)
         file: Path to the file containing the issue
-        message: Short description of the issue (max 300 chars)
-        fix: Suggested fix for the issue (max 300 chars)
+        line_number: The approximate line number where the issue occurs.
+        message: Short description of the issue
+        fix: Suggested fix for the issue 
+        code_snippet: 2-3 lines of code surrounding the issue. 
     """
     severity: Literal["error", "warning", "info"]
     file: str
+    # New Fields for high-fidelity feedback
+    line_number: Optional[int] = Field(default=None, description="The line number where the issue occurs.")
+    code_snippet: Optional[str] = Field(default=None, max_length=300, description="2-3 lines of code surrounding the issue.")
+    # Existing Fields with Constraints
     message: str = Field(max_length=300, description="Short error description")
     fix: str = Field(max_length=300, description="Short fix suggestion")
+    
+    @field_validator('message', 'fix', 'code_snippet', mode='before')
+    @classmethod
+    def truncate_long_strings(cls, v: Any) -> Any:
+        """Automatically truncate strings that exceed max_length to prevent validation errors."""
+        if isinstance(v, str) and len(v) > 300:
+            return v[:300]
+        return v
 
 
 class ValidatorOutput(BaseModel):
@@ -271,7 +286,7 @@ class ValidatorOutput(BaseModel):
     Design Decisions:
     - validation_status: Simple pass/fail for loop termination
     - errors list capped at 10 to prevent context overflow
-    - summary capped at 200 chars for concise feedback
+    - summary has capped length for concise feedback
     
     Attributes:
         validation_status: Overall status ("passed" or "failed")
@@ -279,14 +294,14 @@ class ValidatorOutput(BaseModel):
         configuration_valid: Whether resource configurations are valid
         errors: List of validation errors (max 10 items)
         error_count: Total number of errors found
-        summary: Brief assessment of code quality (max 200 chars)
+        summary: Brief assessment of code quality
     """
     validation_status: Literal["passed", "failed"]
     syntax_valid: bool
     configuration_valid: bool
     errors: List[ValidationError] = Field(default_factory=list, max_length=10)
     error_count: int
-    summary: str = Field(max_length=500, description="One sentence assessment")
+    summary: str = Field(max_length=300, description="One sentence assessment")
 
 
 # ============================================================================

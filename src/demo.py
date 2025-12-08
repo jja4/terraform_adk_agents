@@ -43,6 +43,7 @@ Requirements:
 import os
 import asyncio
 import logging
+import random
 from dotenv import load_dotenv
 
 # Load environment variables from .env file BEFORE importing anything else
@@ -172,48 +173,21 @@ def display_scenarios():
 
 
 def get_user_input() -> str:
-    """Get infrastructure description from user."""
-    display_scenarios()
+    """Get infrastructure description - auto-selects random scenario."""
+    # Auto-select a random scenario from 1-4 (excluding 5 which is custom)
+    valid_choices = ["1", "2", "3", "4"]
+    choice = random.choice(valid_choices)
     
-    while True:
-        choice = input("\n👉 Select a scenario (1-5) or 'q' to quit: ").strip()
-        
-        if choice.lower() == 'q':
-            logger.info("👋 Goodbye!")
-            exit(0)
-        
-        if choice in EXAMPLE_SCENARIOS:
-            scenario = EXAMPLE_SCENARIOS[choice]
-            logger.info(f"\n✅ Selected: {scenario['name']}")
-            
-            if scenario['description'] is None:
-                # Custom scenario
-                logger.info("\n📝 Enter your infrastructure description:")
-                logger.info("(Press Enter twice when done)\n")
-                lines = []
-                while True:
-                    line = input()
-                    if line == "" and len(lines) > 0 and lines[-1] == "":
-                        break
-                    lines.append(line)
-                description = '\n'.join(lines[:-1])  # Remove last empty line
-            else:
-                description = scenario['description']
-                logger.info(f"\n📝 Description:\n{description}")
-            
-            # Confirm
-            confirm = input("\n👉 Proceed with this scenario? (y/n): ").strip().lower()
-            if confirm == 'y':
-                return description
-            else:
-                logger.info("↩️  Let's try again...")
-                continue
-        else:
-            logger.error("❌ Invalid choice. Please select 1-5 or 'q' to quit.")
+    scenario = EXAMPLE_SCENARIOS[choice]
+    logger.info(f"\n🎲 Randomly selected: {scenario['name']}")
+    description = scenario['description']
+    logger.info(f"\n📝 Description:\n{description}")
+    
+    return description
 
 
 async def run_demo():
-    """Run the interactive demo."""
+    """Run the automated demo."""
     print_banner()
     
     # Check for API key
@@ -224,7 +198,7 @@ async def run_demo():
         logger.info("\nYou can get an API key from: https://aistudio.google.com/app/api-keys")
         return
     
-    # Get user input
+    # Auto-select scenario
     user_description = get_user_input()
     
     # Create output directory with timestamp

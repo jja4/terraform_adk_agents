@@ -195,6 +195,17 @@ def terraform_fmt_tool(terraform_code: Dict[str, Any]) -> str:
     """
     logger.info("Running terraform fmt tool...")
     
+    # Validate we received code
+    if not terraform_code or not isinstance(terraform_code, dict):
+        error_msg = "ERROR: No Terraform code provided to terraform_fmt_tool. Cannot validate empty code."
+        logger.error(error_msg)
+        return f"FORMATTING_ERROR: {error_msg}"
+    
+    if not terraform_code.get("modules") and not terraform_code.get("environments"):
+        error_msg = "ERROR: Terraform code contains no modules or environments. Cannot validate empty structure."
+        logger.error(error_msg)
+        return f"FORMATTING_ERROR: {error_msg}"
+    
     temp_dir = None
     try:
         # Create temp directory
@@ -236,6 +247,17 @@ def terraform_validate_tool(terraform_code: Dict[str, Any]) -> str:
         terraform_code: The complete Terraform code object (GeneratorOutput).
     """
     logger.info("Running terraform validate tool...")
+    
+    # Validate we received code
+    if not terraform_code or not isinstance(terraform_code, dict):
+        error_msg = "ERROR: No Terraform code provided to terraform_validate_tool. Cannot validate empty code."
+        logger.error(error_msg)
+        return f"VALIDATION_ERROR: {error_msg}"
+    
+    if not terraform_code.get("modules") and not terraform_code.get("environments"):
+        error_msg = "ERROR: Terraform code contains no modules or environments. Cannot validate empty structure."
+        logger.error(error_msg)
+        return f"VALIDATION_ERROR: {error_msg}"
     
     temp_dir = None
     try:
@@ -380,6 +402,11 @@ def create_validator_agent(retry_config: types.HttpRetryOptions) -> LlmAgent:
             model="gemini-2.5-flash-lite",
             retry_options=retry_config
         ),
+        # Terraform CLI tools for real validation
+        tools=[terraform_fmt_tool, terraform_validate_tool],
+        input_schema=GeneratorOutput,
+        output_schema=ValidatorOutput,
+        output_key="validator_results",
         description="Validates Terraform code using terraform CLI tools (fmt and validate).",
         instruction="""You are a Terraform CLI validation agent with access to real Terraform tools.
 
@@ -412,11 +439,16 @@ VALIDATION WORKFLOW:
    - DO NOT run any terraform tools
    - This signals the loop to go back to generator
 2. ONLY if critic passed (validation_status="passed"):
-   a. Use the Terraform code stored in {terraform_code}
-   b. Call terraform_fmt_tool FIRST with the {terraform_code} object (formatting must be checked before validation)
-   c. Call terraform_validate_tool SECOND with the {terraform_code} object (validates syntax after formatting)
+   a. The Terraform code is available in {terraform_code}
+   b. Call terraform_fmt_tool(terraform_code={terraform_code}) FIRST - pass the ENTIRE terraform_code dict as the parameter
+   c. Call terraform_validate_tool(terraform_code={terraform_code}) SECOND - pass the ENTIRE terraform_code dict as the parameter
    d. Analyze both tool results
    e. Output structured JSON with findings
+
+CRITICAL: You MUST pass terraform_code as a named parameter to both tools:
+- terraform_fmt_tool(terraform_code={terraform_code})
+- terraform_validate_tool(terraform_code={terraform_code})
+DO NOT call the tools without this parameter!
 
 OUTPUT FORMAT:
 Your response must be ONLY the JSON object below. Start with { and end with }.
@@ -436,7 +468,7 @@ Just the raw JSON:
     }
   ],
   "error_count": number,
-  "summary": "Max 200 chars - include terraform validate and fmt status"
+  "summary": "Max 300 chars - include terraform validate and fmt status"
 }
 
 RULES:
@@ -461,11 +493,6 @@ RULES:
 - If both tools pass, set validation_status="passed"
 - If either tool fails, set validation_status="failed"
 """,
-        # Terraform CLI tools for real validation
-        tools=[terraform_fmt_tool, terraform_validate_tool],
-        input_schema=GeneratorOutput,
-        output_schema=ValidatorOutput,
-        output_key="validator_results"
     )
     
     return agent
@@ -510,9 +537,13 @@ def get_validator_feedback(validator_results: ValidatorOutput) -> str:
     if syntax_errors:
         feedback_parts.append("\n**SYNTAX/SEMANTIC ERRORS (from terraform validate):**")
         for error in syntax_errors:
+            line = getattr(error, 'line_number', 'N/A')
+            snippet = getattr(error, 'code_snippet', 'No context provided')
             feedback_parts.append(
-                f"- [{error.file}] {error.message}\n"
-                f"  Fix: {error.fix}"
+                f"\n- **[{error.file}:{line}]** {error.message}"
+                f"\n  *Fix:* {error.fix}"
+                f"\n  *Code Context:*"
+                f"\n```terraform\n{snippet}\n```"
             )
     
     # Add formatting warnings
@@ -520,9 +551,13 @@ def get_validator_feedback(validator_results: ValidatorOutput) -> str:
     if fmt_warnings:
         feedback_parts.append("\n**FORMATTING ISSUES (from terraform fmt):**")
         for warning in fmt_warnings:
+            line = getattr(warning, 'line_number', 'N/A')
+            snippet = getattr(warning, 'code_snippet', 'No context provided')
             feedback_parts.append(
-                f"- [{warning.file}] {warning.message}\n"
-                f"  Fix: {warning.fix}"
+                f"\n- **[{warning.file}:{line}]** {warning.message}"
+                f"\n  *Suggestion:* {warning.fix}"
+                f"\n  *Code Context:*"
+                f"\n```terraform\n{snippet}\n```"
             )
     
     return "\n".join(feedback_parts)

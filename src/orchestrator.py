@@ -100,7 +100,7 @@ class TerraformOrchestrator:
         Main Controller Method.
         Manages the sequence: Planning -> [Hand-off] -> Coding -> [Hand-off] -> Docs
         """
-        print(f"\n🚀 STARTING WORKFLOW for: {user_input[:50]}...\n")
+        print(f"\n🚀 STARTING WORKFLOW for: {user_input[:150]}...\n")
 
         # 1. Clean Slate
         await self._reset_sessions()
@@ -308,11 +308,19 @@ class TerraformOrchestrator:
 
             # Fetch state to check results and retrieve code for the next turn if failed
             session = await self.session_service.get_session(app_name="agents", user_id="user", session_id=session_id)
-            critic_res = safe_parse_output(session.state.get("critic_results"), parse_critic_results)
+            
+            # Parse critic results - already structured by output_schema
+            raw_critic = session.state.get("critic_results")
+            critic_res = parse_critic_results(raw_critic) if raw_critic else None
             failing_code_json = session.state.get("terraform_code", {})
 
-
-            if critic_res and critic_res.validation_status == "failed":
+            if not critic_res:
+                print(f"      ⚠️ Warning: Critic results not found in session state")
+                print(f"      Session state keys: {list(session.state.keys())}")
+                current_prompt = "The critic agent failed to produce results. Please regenerate the code."
+                continue
+            
+            if critic_res.validation_status == "failed":
                 print(f"      ❌ Critic Rejected: {critic_res.summary}")
 
                 # CONSTRUCT THE ROBUST, CONTEXTUAL PROMPT
@@ -321,7 +329,7 @@ class TerraformOrchestrator:
                     failing_code_json, detailed_feedback, "CRITIC REVIEW ERRORS"
                 )
                 continue # Loop back to Generator
-
+            print("      ✅ Critic Approved.")
             # --- STEP 3: VALIDATOR ---
             print("      Running CLI Validator...")
             msg = types.Content(role="user", parts=[types.Part(text="Run validation tools on the code in the session state.")])
@@ -329,11 +337,20 @@ class TerraformOrchestrator:
 
             # Fetch state to check results and retrieve code for the next turn if failed
             session = await self.session_service.get_session(app_name="agents", user_id="user", session_id=session_id)
-            val_res = safe_parse_output(session.state.get("validator_results"), parse_validator_results)
+            
+            # Parse validator results - already structured by output_schema
+            raw_validator = session.state.get("validator_results")
+            val_res = parse_validator_results(raw_validator) if raw_validator else None
             last_validator_results = val_res
             failing_code_json = session.state.get("terraform_code", {}) # Still the same code that failed validator
 
-            if val_res and val_res.validation_status == "failed":
+            if not val_res:
+                print(f"      ⚠️ Warning: Validator results not found in session state")
+                print(f"      Session state keys: {list(session.state.keys())}")
+                current_prompt = "The validator agent failed to produce results. Please regenerate the code."
+                continue
+            
+            if val_res.validation_status == "failed":
                 print(f"      ❌ Validator Failed: {val_res.summary}")
 
                 # CONSTRUCT THE ROBUST, CONTEXTUAL PROMPT

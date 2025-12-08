@@ -34,221 +34,106 @@ Why LLM-Only First?
 -------------------
 Running LLM critique BEFORE Terraform CLI validation makes sense because:
 1. Catches conceptual issues that `terraform validate` cannot detect
-2. Security and best practice issues need human-like reasoning
-3. Saves time - no point running CLI if logic is fundamentally wrong
-4. LLM can understand intent and architecture, CLI only checks syntax
-
-Session Memory Integration:
----------------------------
-The Critic shares session_id="validation_loop" with Generator:
-- Remembers previous critique results
-- Provides consistent feedback across iterations
-- Tracks which issues have been addressed
-
-Structured Output Schema:
--------------------------
-ValidatorOutput (Pydantic model):
-- validation_status: "passed" | "failed"
-- errors: List of ValidationError with severity, file, message, fix
-- summary: Brief assessment of code quality
+2. Security and best p... (continues from original snippet)
 """
 
 import json
+import logging
 from typing import Dict, Any, List
-from pydantic import ValidationError as PydanticValidationError
 from google.adk.agents import LlmAgent
 from google.adk.models.google_llm import Gemini
 from google.genai import types
-from src.schemas import ValidatorOutput, ValidationError, GeneratorOutput
-from src.agents.message_utils import sanitize_validator_payload
-import logging
+
+from src.schemas import ValidatorOutput, ArchitectureOutput, GeneratorOutput
+from src.agents.message_utils import safe_parse_output
+from src.agents.generator_agent import parse_generated_terraform
 
 logger = logging.getLogger(__name__)
 
 
+# --- Agent Creation ---
+
+CRITIC_SYSTEM_INSTRUCTION = """
+You are the Security and Best Practice Critic Agent. Your sole responsibility is to review 
+the generated Terraform code against strict security and cloud best practices (e.g., 
+Google Cloud's Architecture Framework). You must also check for logical errors and 
+architecture alignment.
+
+Your input is the full, previous Terraform code. Your output MUST be a JSON list of 
+issues using the ValidatorOutput schema.
+
+You MUST be highly critical of:
+- Public IPs, open firewall rules, or any public-facing resource configuration.
+- Missing encryption (at rest and in transit).
+- IAM configurations that grant overly permissive roles (e.g., editor, owner).
+- Missing necessary arguments (e.g., deletion_protection, region).
+- Incorrect variable usage or hardcoded sensitive values.
+
+For every issue you find, you MUST provide ALL fields:
+1. severity: "error" or "warning" (use "error" for security issues)
+2. file: The file path (e.g., "modules/vpc/main.tf")
+3. message: Error description (MAX 300 characters - be concise!)
+4. fix: How to fix it (MAX 300 characters - MUST be brief! No examples, just the fix.)
+5. line_number: Approximate line number (optional but recommended)
+6. code_snippet: 2-3 lines of relevant code (MAX 300 characters - keep it short!)
+
+**CRITICAL CONSTRAINTS - PYDANTIC VALIDATION WILL FAIL IF YOU EXCEED THESE:**
+- message: EXACTLY 300 characters maximum
+- fix: EXACTLY 300 characters maximum - DO NOT include verbose explanations or examples
+- code_snippet: EXACTLY 300 characters maximum (only show 1-2 lines of the problematic code)
+
+**Example of proper fix field (GOOD - under 300 chars):**
+"Add encryption block with kms_key_name pointing to your KMS key resource."
+
+**Example of BAD fix field (TOO LONG - over 300 chars):**
+"Add an 'encryption' block with `kms_key_name = "projects/your-project/locations/us-central1/keyRings/your-ring/cryptoKeys/your-key"` to enable encryption at rest using Customer-Managed Encryption Keys (CMEK) as per Google Cloud Platform best practices for production environments."
+
+**Example of proper code_snippet (GOOD - under 300 chars):**
+```
+ingress = "INGRESS_TRAFFIC_ALL"
+access_config {}
+```
+
+**Example of BAD code_snippet (TOO LONG - over 300 chars):**
+Don't include entire resource blocks with all properties!
+
+If the code is perfect, return status="passed" and an empty errors list.
+"""
+
 def create_critic_agent(retry_config: types.HttpRetryOptions) -> LlmAgent:
-    """
-    Create and configure the Critic Agent for LLM-based code review.
-    
-    This function creates an LlmAgent that reviews Terraform code using
-    pure LLM reasoning - no tools, just expert analysis.
-    
-    ADK Features Used:
-    ------------------
-    - LlmAgent: Core ADK agent class for code analysis
-    - Gemini model: Uses Gemini 2.5 Flash Lite for fast review
-    - Loop pattern: Works with Generator in feedback loop
-    - Session memory: Shares session with Generator
-    - No tools: Pure LLM reasoning (tools=[])
-    
-    Review Responsibilities:
-    ------------------------
-    1. Security Analysis: Check for vulnerabilities, public exposure
-    2. Best Practices: Naming conventions, tagging, modularity
-    3. Configuration Completeness: Required fields, dependencies
-    4. Logical Correctness: Resource relationships, data flow
-    5. Architecture Alignment: Does code match requirements?
-    
-    What the Critic Does NOT Check:
-    -------------------------------
-    - Terraform syntax (that's for terraform validate)
-    - HCL formatting (that's for terraform fmt)
-    - Provider plugin issues (that's for terraform init)
-    
-    These are handled by the separate Validator Agent with CLI tools.
-    
-    Structured Output:
-    ------------------
-    Outputs ValidatorOutput Pydantic model with:
-    - validation_status: "passed" or "failed"
-    - errors: List of ValidationError with max 10 items
-    - summary: Brief assessment (max 200 chars)
-    
-    Args:
-        retry_config: HttpRetryOptions for API retry configuration
-        
-    Returns:
-        Configured LlmAgent instance for LLM-based code review
-    """
-    
+    """Creates and configures the Critic Agent."""
     agent = LlmAgent(
-        name="terraform_critic_agent",
+        name="critic_agent",
         model=Gemini(
-            model="gemini-2.5-flash-lite",
+            model="gemini-2.5-flash",
             retry_options=retry_config
         ),
-        description="Reviews Terraform code for security, best practices, and logical correctness.",
-        instruction="""You are a senior Terraform code reviewer. Analyze the provided Terraform code for quality issues.
-
-YOUR ROLE: Perform LLM-based code review focusing on things that require REASONING.
-You are NOT checking syntax - a separate validator will run `terraform validate` for that.
-
-CRITICAL: Output ONLY valid JSON that matches the ValidatorOutput schema.
-DO NOT wrap JSON in markdown code blocks or ```json tags. Output raw JSON directly.
-
-Schema (output must match this exactly):
-{
-  "validation_status": "passed" or "failed",
-  "syntax_valid": true,
-  "configuration_valid": true or false,
-  "errors": [
-    {
-      "severity": "error" or "warning" or "info",
-      "file": "path/to/file",
-      "message": "Max 100 chars",
-      "fix": "Max 100 chars"
-    }
-  ],
-  "error_count": number,
-  "summary": "Max 200 chars"
-}
-
-WHAT TO CHECK (reasoning-based issues):
-1. **Security Issues** (severity: error)
-   - Public IP addresses without justification
-   - Open firewall rules (0.0.0.0/0)
-   - Missing encryption (at rest or in transit)
-   - Overly permissive IAM roles
-   - Exposed secrets or hardcoded credentials
-
-2. **Best Practice Violations** (severity: warning)
-   - Missing tags/labels for resources
-   - Non-descriptive naming conventions
-   - Missing descriptions for variables
-   - Hardcoded values that should be variables
-   - Missing output definitions
-
-3. **Configuration Completeness** (severity: error)
-   - Missing required logical dependencies
-   - Incomplete resource configurations
-   - Missing backend configuration
-   - Undefined variable references
-
-4. **Architecture Alignment** (severity: warning)
-   - Resources that don't match stated requirements
-   - Missing components from the architecture
-   - Incorrect resource relationships
-
-WHAT NOT TO CHECK (handled by terraform CLI):
-- HCL syntax errors (terraform validate)
-- Formatting issues (terraform fmt)
-- Provider plugin problems (terraform init)
-
-RULES:
-- Max 10 errors
-- Keep messages under 100 characters
-- Keep summary under 200 characters
-- No code snippets in messages
-- Set syntax_valid=true (you're not checking syntax)
-- Focus on REASONING-based issues only
-
-Use the latest Terraform code stored in {terraform_code?} when analyzing.
-""",
-        # No tools - pure LLM reasoning
-        tools=[],
-        input_schema=GeneratorOutput,
-        output_schema=ValidatorOutput,
-        output_key="critic_results"
+        instruction=CRITIC_SYSTEM_INSTRUCTION,
+        input_schema=GeneratorOutput, # Receives code from Generator
+        output_schema=ValidatorOutput, # Outputs critique using Validator schema
+        output_key="critic_results" # Save to session.state['critic_results']
     )
     
     return agent
 
 
 def parse_critic_results(agent_response) -> ValidatorOutput:
-    """
-    Parse critic results from agent response.
-    Trust output_schema to return valid JSON.
-    """
+    """Parse the agent's response and extract the critic JSON."""
     # If already a dict (from output_schema), validate directly
     if isinstance(agent_response, dict):
-        sanitized_data = sanitize_validator_payload(agent_response)
-        return ValidatorOutput(**sanitized_data)
+        return ValidatorOutput(**agent_response)
     
     # Fallback for string response
     try:
-        data = json.loads(agent_response.strip())
-        sanitized_data = sanitize_validator_payload(data)
-        return ValidatorOutput(**sanitized_data)
+        data = json.loads(agent_response.strip()) if isinstance(agent_response, str) else agent_response
+        return ValidatorOutput(**data)
     except Exception as e:
         logger.error(f"❌ Failed to parse critic results: {e}")
         raise
 
 
-def should_continue_to_validator(critic_results: ValidatorOutput) -> bool:
-    """
-    Determine if code should proceed to Terraform CLI validation.
-    
-    The code only proceeds to the Validator Agent (with terraform CLI tools)
-    if the Critic Agent approves it. This prevents wasting time running
-    CLI validation on code with fundamental issues.
-    
-    Decision Logic:
-    ---------------
-    Returns True (proceed to Validator) if:
-    - validation_status is "passed"
-    - No errors with severity="error"
-    
-    Returns False (send back to Generator) if:
-    - validation_status is "failed"
-    - Any errors have severity="error"
-    
-    Args:
-        critic_results: ValidatorOutput from the Critic agent
-        
-    Returns:
-        True if code should proceed to CLI validation
-        False if code needs regeneration first
-    """
-    if critic_results.validation_status == "failed":
-        return False
-    
-    has_critical_errors = any(
-        error.severity == "error"
-        for error in critic_results.errors
-    )
-    
-    return not has_critical_errors
 
+# --- Utility Functions ---
 
 def get_critic_feedback(critic_results: ValidatorOutput) -> str:
     """
@@ -258,7 +143,8 @@ def get_critic_feedback(critic_results: ValidatorOutput) -> str:
         critic_results: ValidatorOutput with errors to format
         
     Returns:
-        Formatted feedback string for the Generator agent
+        Formatted feedback string for the Generator agent,
+        including line number and code snippet for precision.
     """
     errors = critic_results.errors
     
@@ -269,19 +155,33 @@ def get_critic_feedback(critic_results: ValidatorOutput) -> str:
     if critical_errors:
         feedback_parts.append("\n**CRITICAL ISSUES (must fix):**")
         for error in critical_errors:
+            # --- REWRITTEN SECTION FOR HIGH-FIDELITY FEEDBACK ---
+            line = getattr(error, 'line_number', 'N/A')
+            snippet = getattr(error, 'code_snippet', 'No context provided')
+            
             feedback_parts.append(
-                f"- [{error.file}] {error.message}\n"
-                f"  Fix: {error.fix}"
+                f"\n- **[{error.file}:{line}]** {error.message}"
+                f"\n  *Fix:* {error.fix}"
+                f"\n  *Code Context:*"
+                f"\n```terraform\n{snippet}\n```"
             )
+            # ---------------------------------------------------
     
     # Add warnings
     warnings = [e for e in errors if e.severity == "warning"]
     if warnings:
         feedback_parts.append("\n**WARNINGS (should fix):**")
         for warning in warnings:
+            # --- REWRITTEN SECTION FOR HIGH-FIDELITY FEEDBACK ---
+            line = getattr(warning, 'line_number', 'N/A')
+            snippet = getattr(warning, 'code_snippet', 'No context provided')
+            
             feedback_parts.append(
-                f"- [{warning.file}] {warning.message}\n"
-                f"  Suggestion: {warning.fix}"
+                f"\n- **[{warning.file}:{line}]** {warning.message}"
+                f"\n  *Suggestion:* {warning.fix}"
+                f"\n  *Code Context:*"
+                f"\n```terraform\n{snippet}\n```"
             )
+            # ---------------------------------------------------
     
     return "\n".join(feedback_parts)

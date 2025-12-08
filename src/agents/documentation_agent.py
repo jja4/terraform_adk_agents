@@ -97,7 +97,11 @@ def create_documentation_agent(retry_config: types.HttpRetryOptions) -> LlmAgent
             model="gemini-2.5-flash-lite",
             retry_options=retry_config
         ),
+        output_schema=DocumentationOutput,
+        input_schema=GeneratorOutput,
+        output_key="documentation",
         description="Creates comprehensive documentation including diagrams, README, and deployment guides.",
+        tools=[],  # Pure LLM reasoning for documentation
         instruction=r"""You are a technical writer for cloud infrastructure documentation.
 
 Generate a complete README.md in markdown format for Terraform infrastructure.
@@ -117,10 +121,6 @@ Include these sections (keep brief):
 Keep the entire README under 500 words.
 Use the architecture specification {architecture?}, the final Terraform code {terraform_code?}, and the validation summary {validator_results?} to describe the system.
 """,
-        tools=[],  # Pure LLM reasoning for documentation
-        output_schema=DocumentationOutput,
-        input_schema=GeneratorOutput,
-        output_key="documentation"
     )
     
     return agent
